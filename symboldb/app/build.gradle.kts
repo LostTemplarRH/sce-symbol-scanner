@@ -10,11 +10,12 @@ dependencies {
     implementation("net.fornwall:jelf:0.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.0")
     implementation("org.apache.commons:commons-text")
-    implementation(project(":utilities"))
+    //implementation(project(":utilities"))
 }
 
 tasks.named<KotlinCompilationTask<*>>("compileKotlin").configure {
     compilerOptions.freeCompilerArgs.add("-opt-in=kotlinx.serialization.ExperimentalSerializationApi")
+    compilerOptions.freeCompilerArgs.add("-opt-in=kotlin.ExperimentalStdlibApi")
 }
 
 application {

@@ -8,6 +8,10 @@ import com.github.ajalt.clikt.parameters.options.required
 import com.github.ajalt.clikt.parameters.types.file
 import com.github.ajalt.clikt.parameters.types.path
 import net.fornwall.jelf.ElfFile
+import java.io.File
+import java.nio.file.Path
+import java.nio.file.Paths
+import kotlin.io.path.div
 
 class Cli : CliktCommand() {
     override fun run() {}
@@ -19,6 +23,7 @@ interface ProgramMemory {
     fun extract(offset: UInt, size: UInt): ByteArray
     fun size(): UInt
     fun toOffset(address: UInt): UInt
+    fun toAddress(offset: UInt): UInt
 }
 
 fun ByteArray.getUIntAt(index: Int): UInt {
@@ -37,7 +42,7 @@ fun ByteArray.setUIntAt(index: Int, value: UInt) {
     this[index + 3] = ((value shr 24) and 0xFFu).toByte()
 }
 
-class BytesMemory(private val bytes: ByteArray) : ProgramMemory {
+class BytesMemory(private val bytes: ByteArray, val startOffset: UInt) : ProgramMemory {
     override fun readWord(offset: UInt): UInt {
         return bytes.getUIntAt(offset.toInt())
     }
@@ -50,39 +55,57 @@ class BytesMemory(private val bytes: ByteArray) : ProgramMemory {
         return bytes.size.toUInt()
     }
 
-    override fun toOffset(address: UInt): UInt {
-        return address - 0x100000u
-    }
+    override fun toOffset(address: UInt): UInt = address - startOffset
+    override fun toAddress(offset: UInt): UInt = offset + startOffset
 }
 
 class Scan : CliktCommand() {
+    private val output by option("-o", "--output").path(canBeFile=false)
+    private val game by option("-g", "--game")
     private val database by option("-d", "--database").path(mustExist = true, canBeFile = false).required()
     private val input by argument().file(mustExist = true)
 
     override fun run() {
         val symbolDB = SymbolDatabase(database)
+        val scanner = SymbolScanner(symbolDB)
         val elf = ElfFile.from(input)
         for (i in 0..<elf.e_shnum) {
             val section = elf.getSection(i)
             println(section.header.name)
             if (section.header.name == "main") {
                 println("Scanning section main...")
-                val memory = BytesMemory(section.data)
-                // 9219: 001081e8   484 FUNC    GLOBAL DEFAULT    4 sceGsSetDefDrawEnv
-                var offset = memory.toOffset(0x1081e8u)
-                while (offset < memory.toOffset(0x1081e8u) + 4u) {
-                    if (offset % 100u == 0u) {
-                        println("Scanning offset $offset...")
-                    }
-                    val symbols = symbolDB.scan(memory, offset)
-                    for (symbol in symbols) {
-                        println(symbol.toString())
-                    }
-                    offset += 4u
-                }
+                val memory = BytesMemory(section.data, section.header.sh_addr.toUInt())
+                scanner.scan(memory)
                 break
             }
         }
+
+        val outputPath: Path = output?.toAbsolutePath() ?: Paths.get("").toAbsolutePath()
+        val outputName = (game ?: input.nameWithoutExtension) + ".csv"
+        val outputFilePath = outputPath / outputName
+        println("Writing to $outputFilePath")
+        val file = outputFilePath.toFile()
+        // Ensure the file exists
+        if (!file.exists()) {
+            file.createNewFile()
+        }
+        val out = file.bufferedWriter()
+        for ((name, resolved) in scanner.getResolvedNames().toList().sortedBy { it.second.address }) {
+            if (resolved.symbol != null) {
+                out.write(
+                    "%06X,%s,%s,%s".format(
+                        resolved.address.toLong(),
+                        name,
+                        resolved.symbol!!.library,
+                        resolved.symbol!!.hash.toHexString()
+                    )
+                )
+                out.newLine()
+            } else {
+                println("resolved name %s without info".format(name))
+            }
+        }
+        out.close()
     }
 }
 

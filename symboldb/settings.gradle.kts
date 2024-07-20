@@ -11,4 +11,4 @@ plugins {
 }
 
 rootProject.name = "symboldb"
-include("app", "list", "utilities")
+include("app")
