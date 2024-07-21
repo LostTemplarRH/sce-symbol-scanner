@@ -18,9 +18,8 @@ class UnresolvedSymbol(val name: String) {
         candidates.remove(address)
     }
 
-    fun hasCandidateAt(address: UInt): Boolean {
-        return address in candidates
-    }
+    fun hasCandidateAt(address: UInt): Boolean = address in candidates
+    fun hasNoCandidateAt(address: UInt): Boolean = !hasCandidateAt(address)
 
     fun libraryMatches(address: UInt, library: String): Boolean {
         val candidate = candidates[address] ?: return false
@@ -30,10 +29,7 @@ class UnresolvedSymbol(val name: String) {
     fun dependencyDoesNotMatch(address: UInt, dependency: ResolvedName): Boolean {
         println(
             "    unresolved %s @ %06X, checking %s @ %06X".format(
-                name,
-                address.toLong(),
-                dependency.name,
-                dependency.address.toLong()
+                name, address.toLong(), dependency.name, dependency.address.toLong()
             )
         )
         val candidate = candidates[address] ?: return false
@@ -46,16 +42,33 @@ class UnresolvedSymbol(val name: String) {
         return candidates.keys.toList()
     }
 
-    fun resolve(address: UInt): ResolvedName {
+    fun resolve(address: UInt): Pair<ResolvedName, List<UInt>> {
         val candidate = candidates[address]!!
-        return ResolvedName(candidate.symbol, address, candidate.dependencies)
+        val removed = if (!candidate.symbol.canAppearMultipleTimes) {
+            val result = candidates.keys.toList()
+            candidates.clear()
+            result
+        } else {
+            assert(false)
+            listOf()
+        }
+        return Pair(ResolvedName(candidate.symbol, address, candidate.dependencies), removed)
+    }
+
+    fun isResolvable(address: UInt, resolvedNames: Map<String, ResolvedName>): Boolean {
+        val candidate = candidates[address] ?: return false
+        if (candidate.symbol.size >= 16u) return true
+        // For small symbols, require that all dependencies are known and match.
+        for ((name, dependencyAddress) in candidate.dependencies) {
+            val resolvedAddress = resolvedNames[name]?.address ?: return false
+            if (resolvedAddress != dependencyAddress) return false
+        }
+        return true
     }
 }
 
 enum class ResolvingStatus {
-    RESOLVED,
-    UNRESOLVED,
-    DROPPED,
+    RESOLVED, UNRESOLVED, DROPPED,
 }
 
 class UnresolvedAddress(val address: UInt, candidates: Iterable<UnresolvedSymbol>) {
@@ -79,15 +92,13 @@ class UnresolvedAddress(val address: UInt, candidates: Iterable<UnresolvedSymbol
         return symbols.filter { it.libraryMatches(address, library) }.toList()
     }
 
-    fun resolve(): ResolvedName {
-        assert(symbols.count() == 1)
-        return symbols.first().resolve(address)
-    }
-
+    /*
     fun resolve(unresolvedSymbol: UnresolvedSymbol): ResolvedName {
         assert(unresolvedSymbol in symbols)
         return unresolvedSymbol.resolve(address)
     }
+    */
+
 
     fun removeCandidate(symbol: UnresolvedSymbol) {
         symbols.remove(symbol)
@@ -101,6 +112,11 @@ class UnresolvedAddress(val address: UInt, candidates: Iterable<UnresolvedSymbol
         } else {
             ResolvingStatus.UNRESOLVED
         }
+    }
+
+    fun isResolvable(resolvedNames: Map<String, ResolvedName>): Boolean {
+        if (status() != ResolvingStatus.RESOLVED) return false
+        return symbols.first().isResolvable(address, resolvedNames)
     }
 }
 
@@ -128,6 +144,7 @@ data class Interval(val a: UInt, val b: UInt) {
 class SymbolScanner(private val symbolDB: SymbolDatabase) {
     private val unresolvedAddresses = mutableMapOf<UInt, UnresolvedAddress>()
     private val unresolvedSymbols = mutableMapOf<String, UnresolvedSymbol>()
+    private val leftOverSymbols = mutableMapOf<UInt, List<Symbol>>()
     private val dependentAddresses = mutableMapOf<String, MutableSet<UInt>>()
     private val libraryRegions = mutableMapOf<String, Interval>()
 
@@ -138,23 +155,37 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
 
     fun scan(memory: ProgramMemory) {
         scanCandidates(memory)
+
+        resolveUnambiguousAddresses()
         while (newlyResolved.isNotEmpty()) {
             println("%d newly resolved names".format(newlyResolved.count()))
             val symbols = newlyResolved.toList()
             newlyResolved.clear()
+
+            // Update which addresses a library covers from the newly resolved names.
             updateLibraryRegions(symbols)
+            // Use the now-known addresses of the newly resolved names' called functions to resolve more names.
             resolveDependencies(symbols)
+            // Remove candidates whose called function addresses do not match already resolved addresses.
             disambiguateDependents(symbols)
+            // Remove candidates that do not fall within its library's region.
             disambiguateByLibrary()
+            combineAmbiguous()
+            resolveUnambiguousAddresses()
         }
         println(
             "%d unresolved names and %d unresolved addresses left".format(
-                unresolvedSymbols.count(),
-                unresolvedAddresses.count()
+                unresolvedSymbols.count(), unresolvedAddresses.count()
             )
         )
         for ((address, unresolved) in unresolvedAddresses) {
-            println("%06X: %s".format(address.toLong(), unresolved.symbols.joinToString { v -> v.name }))
+            println(
+                "%06X: %s (%s)".format(
+                    address.toLong(),
+                    unresolved.symbols.joinToString { v -> v.name },
+                    unresolved.status()
+                )
+            )
         }
         for ((name, unresolved) in unresolvedSymbols) {
             println("%s: %s".format(name, unresolved.getCandidateAddresses().joinToString { v -> v.toHexString() }))
@@ -164,16 +195,87 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
         }
     }
 
+    private fun resolveUnambiguousAddresses() {
+        val toResolve = unresolvedAddresses.values.filter { it.status() != ResolvingStatus.UNRESOLVED }.toList()
+        for (address in toResolve) {
+            println("%06X".format(address.address.toLong()))
+            if (address.isResolvable(resolvedNames)) {
+                println("resolving now-unambiguous %06X".format(address.address.toLong()))
+                resolveAddress(address.address)
+            } else if (address.status() == ResolvingStatus.DROPPED) {
+                println("dropping now-unambiguous %06X".format(address.address.toLong()))
+                unresolvedAddresses.remove(address.address)
+            }
+        }
+    }
+
+    /**
+     * Update which addresses a library covers from the newly resolved names.
+     */
     private fun updateLibraryRegions(names: List<ResolvedName>) {
         for (resolved in names) {
             val symbol = resolved.symbol ?: continue
             val library = symbol.library
             val symbolInterval = Interval(resolved.address, resolved.address + symbol.size)
             if (library in libraryRegions) {
-                libraryRegions[library] =
-                    libraryRegions[library]!!.merge(symbolInterval)
+                libraryRegions[library] = libraryRegions[library]!!.merge(symbolInterval)
             } else {
                 libraryRegions[library] = symbolInterval
+            }
+        }
+    }
+
+    /**
+     * Once a name is resolved, we know the addresses of all its called functions---resolve these.
+     */
+    private fun resolveDependencies(symbols: List<ResolvedName>) {
+        for (resolved in symbols) {
+            if (resolved.symbol == null) {
+                println("%s not in database".format(resolved.name))
+                // The resolved name has no associated symbol in the database
+                // (it's likely an unknown variant of the symbol).
+                continue
+            }
+
+            val dependencies = resolved.dependencies
+            println(
+                "Dependencies of %s: %s".format(
+                    resolved.name,
+                    dependencies.values.joinToString(", ") { v -> v.toHexString() })
+            )
+            for ((name, address) in dependencies) {
+                resolveName(name, address) ?: continue
+            }
+        }
+    }
+
+    private fun disambiguateDependents(symbols: List<ResolvedName>) {
+        for (resolved in symbols) {
+            val rawAddresses = dependentAddresses[resolved.name] ?: continue
+            println(
+                "Disambiguate dependents of %s: %s".format(
+                    resolved.name,
+                    rawAddresses.joinToString { v -> v.toHexString() })
+            )
+            for (rawAddress in rawAddresses) {
+                val address = unresolvedAddresses[rawAddress] ?: continue
+                resolveDependency(address, resolved)
+            }
+        }
+    }
+
+    private fun resolveDependency(address: UnresolvedAddress, resolved: ResolvedName) {
+        val mismatches = address.getMismatchingCandidates(resolved)
+        println(
+            "  %06X: %s (mismatches %s)".format(address.address.toLong(),
+                address.symbols.joinToString { v -> v.name },
+                mismatches.joinToString { v -> v.name })
+        )
+        for (mismatch in mismatches) {
+            address.removeCandidate(mismatch)
+            mismatch.removeCandidate(address.address)
+            if (mismatch.hasNoCandidates()) {
+                unresolvedSymbols.remove(mismatch.name)
             }
         }
     }
@@ -221,20 +323,26 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
             if (adjacency.before != null) {
                 println(
                     "  library %s (ending at %06X)".format(
-                        adjacency.before,
-                        libraryRegions[adjacency.before]!!.end.toLong()
+                        adjacency.before, libraryRegions[adjacency.before]!!.end.toLong()
                     )
                 )
             }
             if (adjacency.after != null) {
                 println(
                     "  library %s (starting at %06X)".format(
-                        adjacency.after,
-                        libraryRegions[adjacency.after]!!.start.toLong()
+                        adjacency.after, libraryRegions[adjacency.after]!!.start.toLong()
                     )
                 )
             }
         }
+    }
+
+    private fun combineAmbiguous() {/*
+        val byHash = mutableMapOf<String, UnresolvedAddress>()
+        for ((_, unresolved) in unresolvedAddresses) {
+
+        }
+        */
     }
 
     private fun resolveAddressForLibrary(address: UInt, library: String) {
@@ -243,42 +351,16 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
         if (candidates.count() == 1) {
             println(
                 "resolving %06X with symbol %s in library %s".format(
-                    address.toLong(),
-                    candidates.first().name,
-                    library
+                    address.toLong(), candidates.first().name, library
                 )
             )
-            resolveAddress(unresolvedAddress, candidates.first())
+            resolve(candidates.first(), unresolvedAddress)
         } else {
             println(
                 "ambiguous library resolution: %s (%s)".format(
-                    candidates.joinToString { it.name }.toString(),
-                    library
+                    candidates.joinToString { it.name }.toString(), library
                 )
             )
-        }
-    }
-
-    private fun resolveDependencies(symbols: List<ResolvedName>) {
-        for (resolved in symbols) {
-            if (resolved.symbol == null) {
-                println("%s not in database".format(resolved.name))
-                // The resolved name has no associated symbol in the database
-                // (it's likely an unknown variant of the symbol).
-                continue
-            }
-
-            //observer.onStartDependencyCheck(resolved)
-            val dependencies = resolved.dependencies
-            println(
-                "Dependencies of %s: %s".format(
-                    resolved.name,
-                    dependencies.values.joinToString(", ") { v -> v.toHexString() })
-            )
-            for ((name, address) in dependencies) {
-                resolveName(name, address) ?: continue
-            }
-            //observer.onFinishDependencyCheck()
         }
     }
 
@@ -295,10 +377,96 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
             println("  name in database")
             resolveSymbol(unresolvedDependency, address)
         } else {
-            // No candidates were found
+            if (address in leftOverSymbols) {
+                val candidates = symbolDB.find(name).intersect(leftOverSymbols[address]!!)
+                if (candidates.count() > 1) {
+                    println("  ambiguous with same name")
+                } else if (candidates.count() == 1) {
+                    return resolveSymbol(candidates.first(), address)
+                }
+            }
             println("  name not in database")
-            resolveSymbol(name, address)
+            resolve(name, address)
         }
+    }
+
+    //******************************************************************************************************************
+    // Resolving UnresolvedAddresses
+
+    /**
+     * Resolves an UnresolvedAddress if it only has a single candidate.
+     */
+    private fun resolveAddress(address: UInt) {
+        val unresolvedAddress = unresolvedAddresses[address] ?: return
+        assert(unresolvedAddress.status() == ResolvingStatus.RESOLVED)
+        println("%06X: %d (%s)".format(address.toLong(), unresolvedAddress.symbols.count(), unresolvedAddress.status()))
+        //if (unresolvedAddress.symbols.first().isAmbiguous()) return
+        resolve(unresolvedAddress.symbols.first(), unresolvedAddress)
+    }
+
+    //******************************************************************************************************************
+    // Resolving UnresolvedSymbols
+
+    /**
+     * Marks a name resolved with an associated Symbol.
+     */
+    private fun resolveSymbol(symbol: Symbol, address: UInt): ResolvedName {
+        val resolved = ResolvedName(symbol, address, mapOf())
+        markResolved(resolved)
+        return resolved
+    }
+
+    /**
+     * Resolves an UnresolvedName given an address; this is not necessarily one of its candidates.
+     */
+    private fun resolveSymbol(unresolved: UnresolvedSymbol, address: UInt): ResolvedName {
+        if (unresolved.hasCandidateAt(address)) {
+            println("  address is already a candidate for the name")
+            return resolve(unresolved, unresolvedAddresses[address]!!)
+        }
+
+        println(
+            "  address is NOT already a candidate for the name (%s)".format(
+                unresolved.getCandidateAddresses().joinToString { v -> v.toHexString() })
+        )
+        // Cannot associate a symbol definition, and also cannot remove it from the candidates because it's not
+        // there in the first place.
+        return resolve(unresolved, address)
+    }
+
+    //******************************************************************************************************************
+    // Primitives for resolving
+
+    /**
+     * Resolve a name in case both the UnresolvedAddress and UnresolvedAddress are known.
+     */
+    private fun resolve(
+        unresolvedName: UnresolvedSymbol, unresolvedAddress: UnresolvedAddress
+    ): ResolvedName {
+        assert(unresolvedName.hasCandidateAt(unresolvedAddress.address))
+        println("Resolved name %s at address %06X".format(unresolvedName.name, unresolvedAddress.address.toLong()))
+        val (resolved, removedCandidates) = unresolvedName.resolve(unresolvedAddress.address)
+        if (unresolvedName.hasNoCandidates()) {
+            unresolvedSymbols.remove(unresolvedName.name)
+        }
+        // Remove any candidates that were removed from the UnresolvedSymbol also from their associated addresses.
+        for (candidate in removedCandidates) {
+            val address = unresolvedAddresses[candidate] ?: continue
+            address.removeCandidate(unresolvedName)
+        }
+        markResolved(resolved)
+        return resolved
+    }
+
+    private fun resolve(unresolvedName: UnresolvedSymbol, address: UInt): ResolvedName {
+        assert(unresolvedName.hasNoCandidateAt(address))
+        return resolve(unresolvedName.name, address)
+    }
+
+    private fun resolve(name: String, address: UInt): ResolvedName {
+        val resolved = ResolvedName(name, address)
+        markResolved(resolved)
+        return resolved
     }
 
     private fun removeUnresolvedAddress(address: UInt) {
@@ -324,107 +492,16 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
         resolvedNames[resolved.name] = resolved
         newlyResolved.add(resolved)
         println("Resolved %s at %06X".format(resolved.name, resolved.address.toLong()))
-
     }
 
-    /**
-     * Resolves an UnresolvedAddress with one of its candidate UnresolvedNames.
-     */
-    private fun resolveAddress(unresolvedAddress: UnresolvedAddress, symbol: UnresolvedSymbol) {
-        val resolved = unresolvedAddress.resolve(symbol)
-        markResolved(resolved)
-    }
-
-    /**
-     * Resolves an UnresolvedAddress if it only has a single candidate.
-     */
-    private fun resolveAddress(address: UInt) {
-        val unresolvedAddress = unresolvedAddresses[address] ?: return
-        assert(unresolvedAddress.status() == ResolvingStatus.RESOLVED)
-        if (unresolvedAddress.symbols.first().isAmbiguous()) return
-        resolveAddress(unresolvedAddress, unresolvedAddress.symbols.first())
-    }
-
-    /**
-     * Marks a name resolved without an associated Symbol.
-     */
-    private fun resolveSymbol(name: String, address: UInt): ResolvedName {
-        val resolved = ResolvedName(name, address)
-        markResolved(resolved)
-        return resolved
-    }
-
-    /**
-     * Resolves an UnresolvedName given an address; this is not necessarily one of its candidates.
-     */
-    private fun resolveSymbol(unresolved: UnresolvedSymbol, address: UInt): ResolvedName {
-        val resolved = if (unresolved.hasCandidateAt(address)) {
-            println("  address is already a candidate for the name")
-            resolveSymbolWithCandidate(unresolved, unresolvedAddresses[address]!!)
-        } else {
-            println(
-                "  address is NOT already a candidate for the name (%s)".format(
-                    unresolved.getCandidateAddresses().joinToString { v -> v.toHexString() })
-            )
-            // cannot associate a symbol definition...
-            resolveSymbol(unresolved.name, address)
-        }
-        markResolved(resolved)
-        return resolved
-    }
-
-    private fun resolveSymbolWithCandidate(
-        unresolvedName: UnresolvedSymbol,
-        unresolvedAddress: UnresolvedAddress
-    ): ResolvedName {
-        // TODO:
-        // - remove candidate from unresolved symbol
-        // - (if unique) remove unresolved symbol -> remove from associated unresolved addresses
-        return unresolvedName.resolve(unresolvedAddress.address)
-    }
-
-    private fun disambiguateDependents(symbols: List<ResolvedName>) {
-        for (resolved in symbols) {
-            val rawAddresses = dependentAddresses[resolved.name] ?: continue
-            println(
-                "Disambiguate dependents of %s: %s".format(
-                    resolved.name,
-                    rawAddresses.joinToString { v -> v.toHexString() })
-            )
-            for (rawAddress in rawAddresses) {
-                val address = unresolvedAddresses[rawAddress] ?: continue
-                resolveDependency(address, resolved)
-            }
-        }
-    }
-
-    private fun resolveDependency(address: UnresolvedAddress, resolved: ResolvedName) {
-        val mismatches = address.getMismatchingCandidates(resolved)
-        println(
-            "  %06X: %s (mismatches %s)".format(
-                address.address.toLong(),
-                address.symbols.joinToString { v -> v.name },
-                mismatches.joinToString { v -> v.name })
-        )
-        for (mismatch in mismatches) {
-            address.removeCandidate(mismatch)
-            mismatch.removeCandidate(address.address)
-            if (mismatch.hasNoCandidates()) {
-                unresolvedSymbols.remove(mismatch.name)
-            }
-        }
-        if (address.status() == ResolvingStatus.RESOLVED) {
-            resolveAddress(address.address)
-        } else if (address.status() == ResolvingStatus.DROPPED) {
-            unresolvedAddresses.remove(address.address)
-        }
-    }
+    //******************************************************************************************************************
 
     private fun scanCandidates(memory: ProgramMemory) {
         var offset = 0u
-        val resolvedAddresses = mutableListOf<UInt>()
         while (offset < memory.size()) {
-            val symbols = symbolDB.scan(memory, offset).filter { it.size >= 12u }.toList()
+            val scannedSymbols = symbolDB.scan(memory, offset)
+            val symbols = scannedSymbols.filter { it.size >= 12u }.toList()
+            val leftOver = scannedSymbols.filter { it.size < 12u }.toList()
             if (symbols.isNotEmpty()) {
                 println("%06X: found candidates %s".format(offset.toLong(), symbols.joinToString(", ")))
 
@@ -439,14 +516,11 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
                     }
                 }
                 unresolvedAddresses[address.address] = address
-                if (address.status() == ResolvingStatus.RESOLVED && symbols.first().size >= 16u) {
-                    resolvedAddresses.add(address.address)
-                }
+            }
+            if (leftOver.isNotEmpty()) {
+                leftOverSymbols[memory.toAddress(offset)] = leftOver
             }
             offset += 4u
-        }
-        for (address in resolvedAddresses) {
-            resolveAddress(address)
         }
     }
 }

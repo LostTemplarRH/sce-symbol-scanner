@@ -75,7 +75,8 @@ class Symbol(
     val library: String,
     val relocations: Map<UInt, SymbolRelocation>,
 ) {
-    @OptIn(ExperimentalStdlibApi::class)
+    val canAppearMultipleTimes = false
+
     constructor(symbol: JsonSymbol, name: String, hash: String) : this(
         symbol.type,
         symbol.size,
@@ -99,7 +100,6 @@ class Symbol(
         return digest.contentEquals(hash)
     }
 
-    @OptIn(ExperimentalStdlibApi::class)
     override fun toString(): String {
         return "%s@%s (%d)".format(name, hash.toHexString(), size.toLong())
     }
@@ -315,6 +315,7 @@ class RelocationMatches(
 
 class SymbolDatabase(private val database: Path) {
     private val symbols: Map<String, Map<String, Map<String, Symbol>>>
+    private val symbolsByName: Map<String, List<Symbol>>
     private val tree: SymbolTree
 
     init {
@@ -322,15 +323,18 @@ class SymbolDatabase(private val database: Path) {
         val jsonSymbols =
             Json.decodeFromStream<Map<String, Map<String, Map<String, JsonSymbol>>>>(symbolsJson.inputStream())
         val symbols = mutableMapOf<String, MutableMap<String, MutableMap<String, Symbol>>>()
+        val symbolsByName = mutableMapOf<String, MutableList<Symbol>>()
         for ((library, names) in jsonSymbols) {
             for ((name, hashes) in names) {
                 for ((hash, symbol) in hashes) {
                     val newSymbol = Symbol(symbol, name, hash)
                     symbols.getOrPut(library) { mutableMapOf() }.getOrPut(name) { mutableMapOf() }[hash] = newSymbol
+                    symbolsByName.getOrPut(name) { mutableListOf() }.add(newSymbol)
                 }
             }
         }
         this.symbols = symbols
+        this.symbolsByName = symbolsByName
 
         val treeJson = (database / "tree.json").toFile()
         this.tree = SymbolTree.readDatabase(treeJson)
@@ -348,9 +352,19 @@ class SymbolDatabase(private val database: Path) {
         return symbolList
     }
 
+    fun findMatches(memory: ProgramMemory, offset: UInt, name: String): List<Symbol> {
+        val candidatesWithName = find(name)
+        val candidatesAtAddress = scan(memory, offset).toSet()
+        return candidatesWithName.intersect(candidatesAtAddress).toList()
+    }
+
     fun find(library: String, name: String, hash: String): Symbol? {
         val names = symbols[library] ?: return null
         val hashes = names[name] ?: return null
         return hashes[hash]
+    }
+
+    fun find(name: String): List<Symbol> {
+        return symbolsByName[name] ?: listOf()
     }
 }

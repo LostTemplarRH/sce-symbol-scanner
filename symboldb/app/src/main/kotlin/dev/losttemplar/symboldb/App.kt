@@ -8,6 +8,7 @@ import com.github.ajalt.clikt.parameters.options.required
 import com.github.ajalt.clikt.parameters.types.file
 import com.github.ajalt.clikt.parameters.types.path
 import net.fornwall.jelf.ElfFile
+import net.fornwall.jelf.ElfSectionHeader
 import java.io.File
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -72,8 +73,8 @@ class Scan : CliktCommand() {
         for (i in 0..<elf.e_shnum) {
             val section = elf.getSection(i)
             println(section.header.name)
-            if (section.header.name == "main") {
-                println("Scanning section main...")
+            if (section.header.sh_type == ElfSectionHeader.SHT_PROGBITS && section.header.sh_size > 0) {
+                println("Scanning section main with size %d...".format(section.header.sh_size))
                 val memory = BytesMemory(section.data, section.header.sh_addr.toUInt())
                 scanner.scan(memory)
                 break
