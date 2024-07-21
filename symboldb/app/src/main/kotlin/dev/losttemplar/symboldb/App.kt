@@ -61,7 +61,7 @@ class BytesMemory(private val bytes: ByteArray, val startOffset: UInt) : Program
 }
 
 class Scan : CliktCommand() {
-    private val output by option("-o", "--output").path(canBeFile=false)
+    private val output by option("-o", "--output").path(canBeFile = false)
     private val game by option("-g", "--game")
     private val database by option("-d", "--database").path(mustExist = true, canBeFile = false).required()
     private val input by argument().file(mustExist = true)
@@ -90,21 +90,31 @@ class Scan : CliktCommand() {
         if (!file.exists()) {
             file.createNewFile()
         }
+
         val out = file.bufferedWriter()
-        for ((name, resolved) in scanner.getResolvedNames().toList().sortedBy { it.second.address }) {
+        val sortedList = mutableListOf<Pair<UInt, Symbol>>()
+        for ((name, resolved) in scanner.getResolvedNames()) {
             if (resolved.symbol != null) {
-                out.write(
-                    "%06X,%s,%s,%s".format(
-                        resolved.address.toLong(),
-                        name,
-                        resolved.symbol!!.library,
-                        resolved.symbol!!.hash.toHexString()
-                    )
-                )
-                out.newLine()
+                sortedList.add(Pair(resolved.address, resolved.symbol!!))
             } else {
                 println("resolved name %s without info".format(name))
             }
+        }
+        for ((address, ambiguous) in scanner.getAmbiguousAddresses()) {
+            for (symbol in ambiguous) {
+                sortedList.add(Pair(address, symbol))
+            }
+        }
+        for ((address, symbol) in sortedList.sortedBy { it.first }) {
+            out.write(
+                "%06X,%s,%s,%s".format(
+                    address.toLong(),
+                    symbol.name,
+                    symbol.library,
+                    symbol.hash.toHexString()
+                )
+            )
+            out.newLine()
         }
         out.close()
     }

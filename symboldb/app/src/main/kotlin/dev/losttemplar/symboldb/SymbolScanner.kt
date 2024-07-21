@@ -18,6 +18,8 @@ class UnresolvedSymbol(val name: String) {
         candidates.remove(address)
     }
 
+    fun getCandidateSymbol(address: UInt): Symbol? = candidates[address]?.symbol
+
     fun hasCandidateAt(address: UInt): Boolean = address in candidates
     fun hasNoCandidateAt(address: UInt): Boolean = !hasCandidateAt(address)
 
@@ -149,9 +151,11 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
     private val libraryRegions = mutableMapOf<String, Interval>()
 
     private val resolvedNames = mutableMapOf<String, ResolvedName>()
+    private val ambiguousAddresses = mutableMapOf<UInt, MutableList<Symbol>>()
     private val newlyResolved = ArrayDeque<ResolvedName>()
 
     fun getResolvedNames(): Map<String, ResolvedName> = resolvedNames
+    fun getAmbiguousAddresses(): Map<UInt, List<Symbol>> = ambiguousAddresses
 
     fun scan(memory: ProgramMemory) {
         scanCandidates(memory)
@@ -173,6 +177,15 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
             combineAmbiguous()
             resolveUnambiguousAddresses()
         }
+
+        for ((address, unresolvedAddress) in unresolvedAddresses) {
+            for (symbol in unresolvedAddress.symbols) {
+                if (symbol.isResolvable(address, resolvedNames)) {
+                    ambiguousAddresses.getOrPut(address) { mutableListOf() }.add(symbol.getCandidateSymbol(address)!!)
+                }
+            }
+        }
+
         println(
             "%d unresolved names and %d unresolved addresses left".format(
                 unresolvedSymbols.count(), unresolvedAddresses.count()
