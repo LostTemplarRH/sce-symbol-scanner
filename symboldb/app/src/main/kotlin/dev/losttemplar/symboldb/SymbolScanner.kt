@@ -122,7 +122,7 @@ class UnresolvedAddress(val address: UInt, candidates: Iterable<UnresolvedSymbol
     }
 }
 
-class ResolvedName(val name: String, val address: UInt) {
+class ResolvedSymbol(val name: String, val address: UInt) {
     var symbol: Symbol? = null
     var dependencies = mapOf<String, UInt>()
 
@@ -131,6 +131,22 @@ class ResolvedName(val name: String, val address: UInt) {
         this.dependencies = dependencies
     }
 }
+
+class ResolvedName(val name: String) {
+    val symbols = mutableMapOf<UInt, ResolvedSymbol>()
+
+    constructor(symbol: Symbol, address: UInt, dependencies: Map<String, UInt>) : this(symbol.name) {
+        symbols[address] = ResolvedSymbol(symbol, address, dependencies)
+    }
+
+    constructor(name: String, address: UInt) : this(name) {
+        symbols[address] = ResolvedSymbol(name, address)
+    }
+
+    fun isAmbiguous(): Boolean = symbols.count() > 1
+}
+
+class Resolved
 
 data class Interval(val a: UInt, val b: UInt) {
     val start = minOf(a, b)
@@ -143,12 +159,51 @@ data class Interval(val a: UInt, val b: UInt) {
     fun overlap(interval: Interval): Boolean = start <= interval.end && interval.start <= end
 }
 
+class AddressInfo(val address: UInt) {
+    var isResolved: Boolean = false
+    val symbols = mutableListOf<Symbol>()
+}
+
+class AddressMap(val start: UInt) {
+    val addresses = mutableListOf<AddressInfo>()
+
+    fun getAddressInfo(address: UInt): AddressInfo {
+        return addresses[((address - start) / 4u).toInt()]
+    }
+
+    fun isResolved(address: UInt): Boolean = getAddressInfo(address).isResolved
+    fun isNotResolved(address: UInt): Boolean = !getAddressInfo(address).isResolved
+
+    fun addCandidate(address: UInt, symbol: Symbol) {
+        val start = (address - this.start).toInt() / 4
+        val end = (address + symbol.size - this.start).toInt() / 4
+        for (i in start..<end) {
+            addresses[i].symbols.add(symbol)
+        }
+    }
+
+    fun resolve(address: UInt, symbol: Symbol) {
+        var info = getAddressInfo(address)
+        assert(!info.isResolved)
+        assert(info.symbols.contains(symbol))
+
+        info.symbols.clear()
+        info.symbols.add(symbol)
+    }
+}
+
+class SymbolMap {
+    val resolved = mutableMapOf<Pair<String, UInt>, Symbol>()
+    val unresolved = mutableMapOf<Pair<String, UInt>, Symbol>()
+
+    fun get(name: String, address: UInt): Symbol {}
+}
+
 class SymbolScanner(private val symbolDB: SymbolDatabase) {
     private val unresolvedAddresses = mutableMapOf<UInt, UnresolvedAddress>()
     private val unresolvedSymbols = mutableMapOf<String, UnresolvedSymbol>()
     private val leftOverSymbols = mutableMapOf<UInt, List<Symbol>>()
     private val dependentAddresses = mutableMapOf<String, MutableSet<UInt>>()
-    private val libraryRegions = mutableMapOf<String, Interval>()
 
     private val resolvedNames = mutableMapOf<String, ResolvedName>()
     private val ambiguousAddresses = mutableMapOf<UInt, MutableList<Symbol>>()
@@ -170,6 +225,7 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
             updateLibraryRegions(symbols)
             // Use the now-known addresses of the newly resolved names' called functions to resolve more names.
             resolveDependencies(symbols)
+
             // Remove candidates whose called function addresses do not match already resolved addresses.
             disambiguateDependents(symbols)
             // Remove candidates that do not fall within its library's region.
@@ -211,7 +267,7 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
     private fun resolveUnambiguousAddresses() {
         val toResolve = unresolvedAddresses.values.filter { it.status() != ResolvingStatus.UNRESOLVED }.toList()
         for (address in toResolve) {
-            println("%06X".format(address.address.toLong()))
+            //println("%06X".format(address.address.toLong()))
             if (address.isResolvable(resolvedNames)) {
                 println("resolving now-unambiguous %06X".format(address.address.toLong()))
                 resolveAddress(address.address)
@@ -413,7 +469,6 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
         val unresolvedAddress = unresolvedAddresses[address] ?: return
         assert(unresolvedAddress.status() == ResolvingStatus.RESOLVED)
         println("%06X: %d (%s)".format(address.toLong(), unresolvedAddress.symbols.count(), unresolvedAddress.status()))
-        //if (unresolvedAddress.symbols.first().isAmbiguous()) return
         resolve(unresolvedAddress.symbols.first(), unresolvedAddress)
     }
 
@@ -509,6 +564,9 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
 
     //******************************************************************************************************************
 
+    /**
+     * Scan over the given [ProgramMemory] for [Symbol]s whose hash matches at an address.
+     */
     private fun scanCandidates(memory: ProgramMemory) {
         var offset = 0u
         while (offset < memory.size()) {
