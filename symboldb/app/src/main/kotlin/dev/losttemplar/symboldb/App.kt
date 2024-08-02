@@ -25,6 +25,7 @@ interface ProgramMemory {
     fun size(): UInt
     fun toOffset(address: UInt): UInt
     fun toAddress(offset: UInt): UInt
+    fun isNotExecutable(address: UInt): Boolean
 }
 
 fun ByteArray.getUIntAt(index: Int): UInt {
@@ -58,6 +59,84 @@ class BytesMemory(private val bytes: ByteArray, val startOffset: UInt) : Program
 
     override fun toOffset(address: UInt): UInt = address - startOffset
     override fun toAddress(offset: UInt): UInt = offset + startOffset
+    override fun isNotExecutable(address: UInt): Boolean = address < startOffset || address >= address + size()
+}
+
+data class SymbolInfo(
+    val name: String,
+    val actualSize: UInt,
+    val symbol: Symbol?,
+)
+
+data class SymbolEntry(
+    val address: UInt,
+    val resolved: Boolean,
+    val symbols: List<SymbolInfo>,
+)
+
+fun dumpByLibrary(result: ScanResult) {
+    val resolved =
+        result.resolved.entries.map {
+            SymbolEntry(
+                it.key,
+                true,
+                listOf(
+                    SymbolInfo(
+                        it.value.symbol.name,
+                        it.value.actualSize,
+                        it.value.symbol
+                    )
+                )
+            )
+        }
+    val unresolved = result.unresolved.entries.map {
+        SymbolEntry(
+            it.key,
+            false,
+            it.value.map { u ->
+                SymbolInfo(u.symbol.name, u.actualSize, u.symbol)
+            }
+        )
+    }
+    val unknown = result.unknownVariants.entries.map {
+        SymbolEntry(
+            it.key, false, listOf(SymbolInfo(it.value.name, it.value.actualSize, null))
+        )
+    }
+
+    val entries = (resolved + unresolved + unknown).sortedBy { it.address }
+
+    val libraries = mutableListOf<Pair<String, MutableList<Pair<UInt, SymbolEntry>>>>()
+    for (entry in entries) {
+        //assert(libraries.isEmpty() || entry.address == libraries.last().second.last().first + libraries.last().second.last().second.actualSize)
+        //println("%06X".format(entry.address.toLong()))
+        val library: String =
+            if (entry.resolved) {
+                entry.symbols.first().symbol!!.library
+            } else if (entry.symbols.count() > 1) {
+                "unknown"
+            } else {
+                "unknown"
+            }
+
+        if (libraries.isNotEmpty()) {
+            if (library == libraries.last().first) {
+                libraries.last().second.add(Pair(entry.address, entry))
+                continue
+            }
+        }
+        libraries.add(Pair(library, mutableListOf(Pair(entry.address, entry))))
+        continue
+    }
+
+    for ((library, symbols) in libraries) {
+        println("%s: %d symbols".format(library, symbols.count()))
+        for ((address, entry) in symbols) {
+            if (entry.symbols.isNotEmpty()) {
+                println("  %06X: %s".format(address.toLong(), entry.symbols.joinToString(", ") { it.name }))
+            }
+        }
+    }
 }
 
 class Scan : CliktCommand() {
@@ -70,17 +149,21 @@ class Scan : CliktCommand() {
         val symbolDB = SymbolDatabase(database)
         val scanner = SymbolScanner(symbolDB)
         val elf = ElfFile.from(input)
+        var scanResult: ScanResult? = null
         for (i in 0..<elf.e_shnum) {
             val section = elf.getSection(i)
             println(section.header.name)
             if (section.header.sh_type == ElfSectionHeader.SHT_PROGBITS && section.header.sh_size > 0) {
                 println("Scanning section main with size %d...".format(section.header.sh_size))
                 val memory = BytesMemory(section.data, section.header.sh_addr.toUInt())
-                scanner.scan(memory)
+                scanResult = scanner.scan(memory)
                 break
             }
         }
 
+        dumpByLibrary(scanResult!!)
+
+        /*
         val outputPath: Path = output?.toAbsolutePath() ?: Paths.get("").toAbsolutePath()
         val outputName = (game ?: input.nameWithoutExtension) + ".csv"
         val outputFilePath = outputPath / outputName
@@ -90,21 +173,8 @@ class Scan : CliktCommand() {
         if (!file.exists()) {
             file.createNewFile()
         }
-
         val out = file.bufferedWriter()
-        val sortedList = mutableListOf<Pair<UInt, Symbol>>()
-        for ((name, resolved) in scanner.getResolvedNames()) {
-            if (resolved.symbol != null) {
-                sortedList.add(Pair(resolved.address, resolved.symbol!!))
-            } else {
-                println("resolved name %s without info".format(name))
-            }
-        }
-        for ((address, ambiguous) in scanner.getAmbiguousAddresses()) {
-            for (symbol in ambiguous) {
-                sortedList.add(Pair(address, symbol))
-            }
-        }
+        val sortedList = scanResult!!.resolved.toList().sortedBy { it.first }.toList()
         for ((address, symbol) in sortedList.sortedBy { it.first }) {
             out.write(
                 "%06X,%s,%s,%s".format(
@@ -117,6 +187,8 @@ class Scan : CliktCommand() {
             out.newLine()
         }
         out.close()
+        }
+        */
     }
 }
 

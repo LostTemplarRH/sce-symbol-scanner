@@ -34,6 +34,23 @@ data class SymbolRelocation(val symbol: String, val type: RelocationType, val of
             RelocationType.MIPS_LO16 -> value and 0xffff0000u
             RelocationType.MIPS_HI16 -> value and 0xffff0000u
             RelocationType.MIPS_32 -> 0u
+            RelocationType.MIPS_GPREL16 -> value and 0xffff0000u
+            RelocationType.MIPS_LITERAL -> value and 0xffff0000u
+        }
+    }
+
+    /**
+     * Return the number of bits that are static (i.e. not influenced by the target's address).
+     */
+    fun staticSize(): UInt {
+        return when (type) {
+            RelocationType.NONE -> 32u
+            RelocationType.MIPS_26 -> 6u
+            RelocationType.MIPS_LO16 -> 16u
+            RelocationType.MIPS_HI16 -> 16u
+            RelocationType.MIPS_32 -> 0u
+            RelocationType.MIPS_GPREL16 -> 16u
+            RelocationType.MIPS_LITERAL -> 16u
         }
     }
 
@@ -41,6 +58,8 @@ data class SymbolRelocation(val symbol: String, val type: RelocationType, val of
         assert(type != RelocationType.NONE)
         return when (type) {
             RelocationType.MIPS_26 -> MaskedValue((word and 0x3ffffffu) shl 2, 0xffffffffu)
+            RelocationType.MIPS_GPREL16 -> MaskedValue(word and 0xffffu, 0xffffu)
+            RelocationType.MIPS_LITERAL -> MaskedValue(word and 0xffffu, 0xffffu)
             RelocationType.MIPS_LO16 -> MaskedValue(word and 0xffffu, 0xffffu)
             RelocationType.MIPS_HI16 -> MaskedValue((word and 0xffffu) shl 16, 0xffff0000u)
             RelocationType.MIPS_32 -> MaskedValue(word, 0xffffffffu)
@@ -59,11 +78,29 @@ enum class SymbolType {
 }
 
 @Serializable
+enum class SymbolScope {
+    @JsonNames("local")
+    LOCAL,
+
+    @JsonNames("global")
+    GLOBAL,
+
+    @JsonNames("ee_global")
+    EE_GLOBAL,
+}
+
+@Serializable
 data class JsonSymbol(
     val type: SymbolType,
     val size: UInt,
     val library: String,
+    val scope: SymbolScope,
+    val multiple: Boolean,
+    @JsonNames("version_ref")
+    val versionReference: String,
     val versions: List<String>,
+    @JsonNames("compiler_versions")
+    val compilerVersions: List<String>,
     val relocations: Map<UInt, SymbolRelocation>,
 )
 
@@ -71,6 +108,7 @@ class Symbol(
     val type: SymbolType,
     val size: UInt,
     val name: String,
+    val scope: SymbolScope,
     val hash: ByteArray,
     val library: String,
     val relocations: Map<UInt, SymbolRelocation>,
@@ -81,6 +119,7 @@ class Symbol(
         symbol.type,
         symbol.size,
         name,
+        symbol.scope,
         hash.hexToByteArray(),
         symbol.library,
         symbol.relocations
@@ -112,6 +151,10 @@ class Symbol(
         return dependents
     }
 
+    fun staticSize(): UInt {
+        return size * 8u - relocations.values.sumOf { it.staticSize() }
+    }
+
     fun resolveDependencies(memory: ProgramMemory, address: UInt): Map<String, UInt> {
         val dependencies = mutableMapOf<String, MaskedValue>()
         for ((relOffset, relocation) in relocations.filter { it.value.type == RelocationType.MIPS_26 }) {
@@ -140,7 +183,13 @@ enum class RelocationType(val valueName: String) {
     MIPS_HI16("MIPS_HI16"),
 
     @JsonNames("mips_32")
-    MIPS_32("MIPS_32")
+    MIPS_32("MIPS_32"),
+
+    @JsonNames("mips_gprel16")
+    MIPS_GPREL16("MIPS_GPREL16"),
+
+    @JsonNames("mips_literal")
+    MIPS_LITERAL("MIPS_LITERAL"),
 }
 
 @Serializable
@@ -274,6 +323,8 @@ fun makeMask(relocationType: RelocationType): UInt {
         RelocationType.MIPS_26 -> 0xfc000000u
         RelocationType.MIPS_LO16 -> 0xffff0000u
         RelocationType.MIPS_HI16 -> 0xffff0000u
+        RelocationType.MIPS_GPREL16 -> 0xffff0000u
+        RelocationType.MIPS_LITERAL -> 0xffff0000u
         RelocationType.MIPS_32 -> 0u
     }
 }
