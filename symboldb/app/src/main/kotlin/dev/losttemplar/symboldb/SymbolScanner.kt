@@ -12,18 +12,48 @@ data class ScanResult(
 )
 
 interface ResolutionAction {
-    fun execute(instance: SymbolInstance, addressMap: AddressMap, resolver: SymbolResolver)
+    fun execute(addressMap: AddressMap, resolver: SymbolResolver)
 }
 
 interface SymbolResolver {
+    fun discard(address: UInt)
     fun resolve(instance: SymbolInstance)
     fun resolveUnknown(name: String, start: UInt, end: UInt)
-    fun resolveWeakly(instances: Iterable<SymbolInstance>)
+    fun resolveWeakly(instances: Collection<SymbolInstance>)
     fun resolutionStatus(address: UInt): ResolutionStatus
+    fun isResolvable(instance: SymbolInstance): Boolean
+    fun areWeaklyResolvable(instances: Iterable<SymbolInstance>): Boolean
 }
 
-class CheckDependenciesAction : ResolutionAction {
-    override fun execute(instance: SymbolInstance, addressMap: AddressMap, resolver: SymbolResolver) {
+class CheckAddressAction(private val address: UInt) : ResolutionAction {
+    override fun execute(addressMap: AddressMap, resolver: SymbolResolver) {
+        println("Checking address %06X".format(address.toLong()))
+        val info = addressMap.getAddressInfo(address) ?: return
+        println(" ...with symbols %s".format(info.symbols.joinToString(",") { it.symbol.name }))
+        if (info.symbols.isEmpty()) {
+            resolver.discard(address)
+        } else if (info.symbols.count() == 1) {
+            val instance = info.symbols.first()
+            if (resolver.isResolvable(instance)) {
+                resolver.resolve(instance)
+            }
+        } else {
+            if (resolver.areWeaklyResolvable(info.symbols)) {
+                resolver.resolveWeakly(info.symbols)
+            }
+        }
+    }
+}
+
+class ResolveAction(private val instance: SymbolInstance) : ResolutionAction {
+    override fun execute(addressMap: AddressMap, resolver: SymbolResolver) {
+        resolver.resolve(instance)
+    }
+}
+
+class CheckDependenciesAction(private val instance: SymbolInstance) : ResolutionAction {
+    override fun execute(addressMap: AddressMap, resolver: SymbolResolver) {
+        println("Try resolving dependencies of %s @ %06X".format(instance.symbol.name, instance.address.toLong()))
         for ((name, address) in instance.dependencies) {
             println(
                 "  try resolving dependency %s @ %06X".format(
@@ -44,8 +74,8 @@ class CheckDependenciesAction : ResolutionAction {
     }
 }
 
-class CheckAdjacentAction : ResolutionAction {
-    override fun execute(instance: SymbolInstance, addressMap: AddressMap, resolver: SymbolResolver) {
+class CheckAdjacentAction(private val instance: SymbolInstance) : ResolutionAction {
+    override fun execute(addressMap: AddressMap, resolver: SymbolResolver) {
         checkSuccessor(instance, addressMap, resolver)
         checkPredecessor(instance, addressMap, resolver)
     }
@@ -62,7 +92,9 @@ class CheckAdjacentAction : ResolutionAction {
             println("    -> no candidates")
         } else {
             println("    -> multiple candidates: %s".format(successors.joinToString { it.symbol.name }))
-            resolver.resolveWeakly(successors)
+            if (resolver.areWeaklyResolvable(successors)) {
+                resolver.resolveWeakly(successors)
+            }
         }
     }
 
@@ -73,34 +105,18 @@ class CheckAdjacentAction : ResolutionAction {
 class SymbolScanner(private val symbolDB: SymbolDatabase) : SymbolResolver {
     private var addressMap = AddressMap(listOf())
     private var symbolMap = SymbolMap(listOf())
-
-    private val actions = ArrayDeque<Pair<SymbolInstance, ResolutionAction>>()
-    private var newlyModified = mutableSetOf<UInt>()
-    private val alreadyResolved = mutableSetOf<SymbolInstance>()
-    private val weaklyResolved = mutableSetOf<SymbolInstance>()
-
+    private val actions = ArrayDeque<ResolutionAction>()
     private val unknownVariants = mutableMapOf<UInt, UnknownSymbol>()
     private val resolutionStatus = mutableMapOf<UInt, ResolutionStatus>()
 
     fun scan(memory: ProgramMemory): ScanResult {
         scanCandidates(memory)
 
-        while (newlyModified.isNotEmpty() || actions.isNotEmpty()) {
-            println("%d newly modified addresses".format(newlyModified.count()))
-            while (newlyModified.isNotEmpty()) {
-                val addresses = newlyModified.toList()
-                newlyModified.clear()
-                for (address in addresses) {
-                    checkAddress(address)
-                }
-            }
-
-            while (actions.isNotEmpty()) {
-                val doNow = actions.toList()
-                actions.clear()
-                for ((instance, action) in doNow) {
-                    //action.execute(instance, addressMap, this)
-                }
+        while (actions.isNotEmpty()) {
+            val doNow = actions.toList()
+            actions.clear()
+            for (action in doNow) {
+                action.execute(addressMap, this)
             }
         }
         return buildResult()
@@ -124,70 +140,70 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) : SymbolResolver {
         return ScanResult(resolved, weaklyResolved, unresolved, unknownVariants)
     }
 
-    private fun checkAddress(address: UInt) {
-        println("Checking address %06X".format(address.toLong()))
-        val info = addressMap.getAddressInfo(address) ?: return
-        println(" ...with symbols %s".format(info.symbols.joinToString(",") { it.symbol.name }))
-        if (info.symbols.isEmpty()) {
-            discard(address)
-        } else if (info.symbols.count() == 1) {
-            val instance = info.symbols.first()
-            if (isResolvable(instance)) {
-                resolve(instance)
-            }
-        } else {
-            if (areWeaklyResolvable(info.symbols)) {
-                resolveWeakly(info.symbols)
-            }
-        }
-    }
-
-    private fun discard(address: UInt) {
-        println(" ...discarded.".format(address.toLong()))
+    override fun discard(address: UInt) {
+        println(" ...discarded %06X.".format(address.toLong()))
         resolutionStatus[address] = ResolutionStatus.DISCARDED
     }
 
-    private fun isResolvable(instance: SymbolInstance): Boolean = instance.symbol.staticSize() >= 8u * 16u
-    private fun areWeaklyResolvable(instances: Iterable<SymbolInstance>): Boolean {
-        return isResolvable(instances.first()) && instances.all { it.actualSize == instances.first().actualSize && it.dependencies == instances.first().dependencies }
-    }
-
-    override fun resolveWeakly(instances: Iterable<SymbolInstance>) {
+    override fun resolveWeakly(instances: Collection<SymbolInstance>) {
         println(" ...resolving weakly.".format(instances.first().address.toLong()))
-        addressMap.resolve(instances.first().address)
-        actions.add(Pair(instances.first(), CheckDependenciesAction()))
+        val representative = instances.first()
+        addressMap.retainAll(instances)
+        addressMap.resolve(representative.address) { discard(it.address) }
+        actions.add(CheckDependenciesAction(representative))
         if (instances.all { it.symbol.library == instances.first().symbol.library }) {
-            actions.add(Pair(instances.first(), CheckAdjacentAction()))
+            actions.add(CheckAdjacentAction(representative))
         }
-        for (instance in instances) {
-            if (weaklyResolved.contains(instance)) continue
-            weaklyResolved.add(instance)
-            resolutionStatus[instance.address] = ResolutionStatus.WEAKLY_RESOLVED
-        }
+        instances.forEach { resolutionStatus[it.address] = ResolutionStatus.WEAKLY_RESOLVED }
     }
 
     override fun resolve(instance: SymbolInstance) {
-        if (alreadyResolved.contains(instance)) return
-        println(" ...resolving.".format(instance.address.toLong()))
-        addressMap.resolve(instance.address)
-        removeVariants(instance)
-        actions.add(Pair(instance, CheckDependenciesAction()))
-        actions.add(Pair(instance, CheckAdjacentAction()))
-        alreadyResolved.add(instance)
+        if (isResolved(instance)) {
+            println(" ...already resolved.".format(instance.address.toLong()))
+            return
+        }
+
+        println(" ...retain")
+        addressMap.retain(instance)
+        println(" ...resolve")
+        addressMap.resolve(instance.address) { discard(it.address) }
+        //removeVariants(instance)
+        removeDependentConflicts(instance)
+        actions.add(CheckDependenciesAction(instance))
+        actions.add(CheckAdjacentAction(instance))
         resolutionStatus[instance.address] = ResolutionStatus.RESOLVED
+        println(
+            " ...resolved %06X-%06X -> %s.".format(
+                instance.address.toLong(),
+                instance.end.toLong(),
+                instance.symbol.name
+            )
+        )
+    }
+
+    override fun isResolvable(instance: SymbolInstance): Boolean = instance.symbol.staticSize() >= 8u * 16u
+    override fun areWeaklyResolvable(instances: Iterable<SymbolInstance>): Boolean {
+        return isResolvable(instances.first()) && instances.all { it.actualSize == instances.first().actualSize && it.dependencies == instances.first().dependencies }
+    }
+
+    private fun isResolved(instance: SymbolInstance): Boolean {
+        return resolutionStatus[instance.address] == ResolutionStatus.RESOLVED
     }
 
     override fun resolveUnknown(name: String, start: UInt, end: UInt) {
         unknownVariants[start] = UnknownSymbol(name, 8u)
-        addressMap.clear(start, end)
+        //addressMap.clear(start, end)
     }
 
     override fun resolutionStatus(address: UInt): ResolutionStatus =
         resolutionStatus[address] ?: ResolutionStatus.DISCARDED
 
     private fun removeVariants(instance: SymbolInstance) {
+        // Global means only one symbol with this name should appear in the entire executable.
         if (instance.symbol.scope == SymbolScope.GLOBAL) {
-            for (variant in symbolMap.getVariants(instance)) {
+            val variants = symbolMap.getVariants(instance)
+            println(" ...remove variants (%s)".format(variants.joinToString(", ") { it.symbol.library }))
+            for (variant in variants) {
                 remove(variant)
                 for (dependent in symbolMap.getDependents(variant)) {
                     remove(dependent)
@@ -196,10 +212,29 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) : SymbolResolver {
         }
     }
 
+    private fun removeDependentConflicts(instance: SymbolInstance) {
+        println(
+            " ...checking reverse dependents of %s @ %06X".format(
+                instance.symbol.name,
+                instance.address.toLong()
+            )
+        )
+        val dependents = symbolMap.getDependents(instance).groupBy { it.address }.toMap()
+        for ((address, symbols) in dependents) {
+            println("   - %s @ %06X".format(symbols.joinToString(", ") { it.symbol.name }, address.toLong()))
+            if (symbols.count() > 1) continue
+            val dependent = symbols.first()
+            if (isUnresolved(resolutionStatus(dependent.address))) {
+                actions.add(ResolveAction(dependent))
+            }
+        }
+    }
+
     private fun remove(instance: SymbolInstance) {
-        addressMap.remove(instance)
-        weaklyResolved.remove(instance)
-        newlyModified.add(instance.address)
+        println(" ...removed %s @ %06X".format(instance.symbol.name, instance.address.toLong()))
+        if (addressMap.remove(instance)) {
+            actions.add(CheckAddressAction(instance.address))
+        }
     }
 
     /**
@@ -215,8 +250,9 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) : SymbolResolver {
         }
         println("Found %d symbol instances".format(instances.count()))
         addressMap = AddressMap(instances)
-        newlyModified = addressMap.addresses().toMutableSet()
-        resolutionStatus.putAll(newlyModified.map { Pair(it, ResolutionStatus.UNRESOLVED) })
+        val addresses = addressMap.addresses().toMutableSet()
+        actions.addAll(addresses.map { CheckAddressAction(it) })
+        resolutionStatus.putAll(addresses.map { Pair(it, ResolutionStatus.UNRESOLVED) })
         symbolMap = SymbolMap(instances)
     }
 

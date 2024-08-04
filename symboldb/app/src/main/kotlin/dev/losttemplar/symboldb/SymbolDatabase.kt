@@ -157,7 +157,11 @@ class Symbol(
 
     fun resolveDependencies(memory: ProgramMemory, address: UInt): Map<String, UInt> {
         val dependencies = mutableMapOf<String, MaskedValue>()
-        for ((relOffset, relocation) in relocations.filter { it.value.type == RelocationType.MIPS_26 }) {
+        for ((relOffset, relocation) in relocations.filter {
+            it.value.type == RelocationType.MIPS_26 && !it.value.symbol.startsWith(
+                "."
+            )
+        }) {
             val word = memory.readWord(address + relOffset)
             val partial = relocation.readPartialAddress(word)
             val relocatedAddress = dependencies.getOrPut(relocation.symbol) { MaskedValue() }

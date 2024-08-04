@@ -33,6 +33,8 @@ enum class ResolutionStatus {
 fun isAtLeastWeaklyResolved(status: ResolutionStatus): Boolean =
     status == ResolutionStatus.RESOLVED || status == ResolutionStatus.WEAKLY_RESOLVED
 
+fun isUnresolved(status: ResolutionStatus): Boolean = status == ResolutionStatus.UNRESOLVED
+
 
 class AddressInfo(val address: UInt) {
     val symbols = mutableSetOf<SymbolInstance>()
@@ -86,13 +88,17 @@ class AddressMap(instances: Iterable<SymbolInstance>) {
         return listOf()
     }
 
-    fun resolve(address: UInt) {
+    /**
+     * Remove all symbols that overlap with any symbol starting at the given address.
+     */
+    fun resolve(address: UInt, onRemove: (info: AddressInfo) -> Unit) {
         val info = addresses[address] ?: return
         val size = info.info.symbols.maxOf { it.actualSize }
-        val end = address + size
+        val end = info.info.address + size
         var current: LinkedAddressInfo? = info.next
         val previous = info.previous
         while (current != null && current.info.address >= address && current.info.address < end) {
+            onRemove(current.info)
             addresses.remove(current.info.address)
             current = current.next
         }
@@ -127,10 +133,20 @@ class AddressMap(instances: Iterable<SymbolInstance>) {
 
     fun addresses(): MutableSet<UInt> = addresses.keys
 
-    fun remove(instance: SymbolInstance): UInt {
-        val current = addresses[instance.address] ?: return 0u
+    fun retainAll(instances: Collection<SymbolInstance>): Boolean {
+        if (instances.isEmpty()) return false
+        val info = addresses[instances.first().address] ?: return false
+        return info.info.symbols.retainAll(instances)
+    }
+
+    fun retain(instance: SymbolInstance): Boolean {
+        val info = addresses[instance.address] ?: return false
+        return info.info.symbols.retainAll(listOf(instance))
+    }
+
+    fun remove(instance: SymbolInstance): Boolean {
+        val current = addresses[instance.address] ?: return false
         current.info.symbols.remove(instance)
-        val count = current.info.symbols.count().toUInt()
         if (current.info.symbols.isEmpty()) {
             val previous = current.previous
             val next = current.next
@@ -138,29 +154,6 @@ class AddressMap(instances: Iterable<SymbolInstance>) {
             if (previous != null) previous.next = next
             if (next != null) next.previous = previous
         }
-        return count
+        return true
     }
-
-    /*
-    fun getResult(): Pair<Map<UInt, ResolvedSymbol>, Map<UInt, List<UnresolvedSymbol>>> {
-        val resolved = mutableMapOf<UInt, ResolvedSymbol>()
-        val unresolved = mutableMapOf<UInt, MutableList<UnresolvedSymbol>>()
-        var index = 0
-        while (index < addresses.count()) {
-            val address = addresses[index]
-            if (address.isResolved() && address.symbols.isNotEmpty()) {
-                resolved[address.address] =
-                    ResolvedSymbol(address.symbols.first().symbol, address.symbols.first().actualSize)
-                index += address.symbols.first().actualSize.toInt() / 4
-            } else {
-                unresolved.getOrPut(address.address) { mutableListOf() }
-                    .addAll(address.symbols.map { UnresolvedSymbol(it.symbol, it.actualSize) })
-                index += 1
-            }
-        }
-        return Pair(resolved, unresolved)
-    }
-
-     */
 }
-
