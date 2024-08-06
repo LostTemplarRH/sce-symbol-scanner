@@ -2,27 +2,6 @@ package dev.losttemplar.symboldb
 
 import java.util.*
 
-class SymbolInstance(
-    val address: UInt,
-    val symbol: Symbol,
-    val dependencies: Map<String, UInt>,
-    val actualSize: UInt = symbol.size
-) {
-    val start: UInt get() = address
-    val end: UInt get() = address + actualSize
-
-    fun isViable(memory: ProgramMemory): Boolean {
-        for ((name, address) in dependencies) {
-            if (memory.isNotExecutable(address)) {
-                return false
-            }
-        }
-        return true
-    }
-
-    override fun toString(): String = "0x%06X - 0x%06X  %s".format(start.toLong(), end.toLong(), symbol.name)
-}
-
 enum class ResolutionStatus {
     UNRESOLVED,
     WEAKLY_RESOLVED,

@@ -10,6 +10,8 @@ dependencies {
     implementation("net.fornwall:jelf:0.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.0")
     implementation("org.apache.commons:commons-text")
+    implementation(group="ch.qos.logback", name="logback-classic", version="1.4.14")
+    implementation("io.github.oshai:kotlin-logging-jvm:5.1.4")
     //implementation(project(":utilities"))
 }
 

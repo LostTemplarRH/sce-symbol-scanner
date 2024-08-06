@@ -152,11 +152,11 @@ class Scan : CliktCommand() {
         var scanResult: ScanResult? = null
         for (i in 0..<elf.e_shnum) {
             val section = elf.getSection(i)
-            println(section.header.name)
             if (section.header.sh_type == ElfSectionHeader.SHT_PROGBITS && section.header.sh_size > 0) {
                 println("Scanning section main with size %d...".format(section.header.sh_size))
                 val memory = BytesMemory(section.data, section.header.sh_addr.toUInt())
-                scanResult = scanner.scan(memory)
+                val libraryVersions = LibraryVersionScanner().scan(section.data)
+                scanResult = scanner.scan(memory, libraryVersions)
                 break
             }
         }

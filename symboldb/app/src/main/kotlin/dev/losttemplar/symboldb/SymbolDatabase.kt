@@ -6,81 +6,29 @@ import kotlinx.serialization.json.JsonNames
 import kotlinx.serialization.json.decodeFromStream
 import java.io.File
 import java.nio.file.Path
-import java.security.MessageDigest
 import kotlin.io.path.div
 
-data class MaskedValue(var value: UInt = 0u, var mask: UInt = 0u) {
-    fun apply(partial: MaskedValue): Boolean {
-        val overlap = mask and partial.mask
-        if ((value and overlap) != (partial.value and overlap)) {
-            return false
-        }
-        value = value or partial.value
-        mask = mask or partial.mask
-        return true
-    }
 
-    fun isFullyDefined(): Boolean = mask == 0xffffffffu
+enum class RelocationScope {
+    @JsonNames("local")
+    LOCAL,
 
-    fun toUInt(): UInt? = if (isFullyDefined()) value else null
+    @JsonNames("global")
+    GLOBAL,
 }
+
 
 @Serializable
-data class SymbolRelocation(val symbol: String, val type: RelocationType, val offset: UInt = 0u) {
-    fun disabled(value: UInt): UInt {
-        return when (type) {
-            RelocationType.NONE -> value
-            RelocationType.MIPS_26 -> value and 0xfc000000u
-            RelocationType.MIPS_LO16 -> value and 0xffff0000u
-            RelocationType.MIPS_HI16 -> value and 0xffff0000u
-            RelocationType.MIPS_32 -> 0u
-            RelocationType.MIPS_GPREL16 -> value and 0xffff0000u
-            RelocationType.MIPS_LITERAL -> value and 0xffff0000u
-        }
-    }
+data class JsonRelocation(val symbol: String, val type: RelocationType, val scope: RelocationScope? = null)
 
-    /**
-     * Return the number of bits that are static (i.e. not influenced by the target's address).
-     */
-    fun staticSize(): UInt {
-        return when (type) {
-            RelocationType.NONE -> 32u
-            RelocationType.MIPS_26 -> 6u
-            RelocationType.MIPS_LO16 -> 16u
-            RelocationType.MIPS_HI16 -> 16u
-            RelocationType.MIPS_32 -> 0u
-            RelocationType.MIPS_GPREL16 -> 16u
-            RelocationType.MIPS_LITERAL -> 16u
-        }
-    }
-
-    fun readPartialAddress(word: UInt): MaskedValue {
-        assert(type != RelocationType.NONE)
-        return when (type) {
-            RelocationType.MIPS_26 -> MaskedValue((word and 0x3ffffffu) shl 2, 0xffffffffu)
-            RelocationType.MIPS_GPREL16 -> MaskedValue(word and 0xffffu, 0xffffu)
-            RelocationType.MIPS_LITERAL -> MaskedValue(word and 0xffffu, 0xffffu)
-            RelocationType.MIPS_LO16 -> MaskedValue(word and 0xffffu, 0xffffu)
-            RelocationType.MIPS_HI16 -> MaskedValue((word and 0xffffu) shl 16, 0xffff0000u)
-            RelocationType.MIPS_32 -> MaskedValue(word, 0xffffffffu)
-            else -> throw AssertionError("unsupported relocation")
-        }
-    }
-}
-
-@Serializable
-enum class SymbolType {
-    @JsonNames("function")
-    FUNCTION,
-
-    @JsonNames("variable")
-    VARIABLE,
-}
 
 @Serializable
 enum class SymbolScope {
     @JsonNames("local")
     LOCAL,
+
+    @JsonNames("weak")
+    WEAK,
 
     @JsonNames("global")
     GLOBAL,
@@ -101,76 +49,8 @@ data class JsonSymbol(
     val versions: List<String>,
     @JsonNames("compiler_versions")
     val compilerVersions: List<String>,
-    val relocations: Map<UInt, SymbolRelocation>,
+    val relocations: Map<UInt, JsonRelocation>,
 )
-
-class Symbol(
-    val type: SymbolType,
-    val size: UInt,
-    val name: String,
-    val scope: SymbolScope,
-    val hash: ByteArray,
-    val library: String,
-    val relocations: Map<UInt, SymbolRelocation>,
-) {
-    val canAppearMultipleTimes = false
-
-    constructor(symbol: JsonSymbol, name: String, hash: String) : this(
-        symbol.type,
-        symbol.size,
-        name,
-        symbol.scope,
-        hash.hexToByteArray(),
-        symbol.library,
-        symbol.relocations
-    )
-
-    fun matches(memory: ProgramMemory, offset: UInt): Boolean {
-        val digester = MessageDigest.getInstance("SHA-1")
-        var bytes = memory.extract(offset, size)
-        for ((relOffset, relocation) in relocations) {
-            val disabled = relocation.disabled(bytes.getUIntAt(relOffset.toInt()))
-            bytes.setUIntAt(relOffset.toInt(), disabled)
-        }
-        if (bytes.size < 16) {
-            bytes += name.encodeToByteArray()
-        }
-        val digest = digester.digest(bytes)
-        return digest.contentEquals(hash)
-    }
-
-    override fun toString(): String {
-        return "%s@%s (%d)".format(name, hash.toHexString(), size.toLong())
-    }
-
-    fun getDependencies(): Set<String> {
-        val dependents = mutableSetOf<String>()
-        for (relocation in relocations) {
-            dependents.add(relocation.value.symbol)
-        }
-        return dependents
-    }
-
-    fun staticSize(): UInt {
-        return size * 8u - relocations.values.sumOf { it.staticSize() }
-    }
-
-    fun resolveDependencies(memory: ProgramMemory, address: UInt): Map<String, UInt> {
-        val dependencies = mutableMapOf<String, MaskedValue>()
-        for ((relOffset, relocation) in relocations.filter {
-            it.value.type == RelocationType.MIPS_26 && !it.value.symbol.startsWith(
-                "."
-            )
-        }) {
-            val word = memory.readWord(address + relOffset)
-            val partial = relocation.readPartialAddress(word)
-            val relocatedAddress = dependencies.getOrPut(relocation.symbol) { MaskedValue() }
-            val success = relocatedAddress.apply(partial)
-            assert(success)
-        }
-        return dependencies.filter { it.value.isFullyDefined() }.mapValues { it.value.toUInt()!! }.toMap()
-    }
-}
 
 @Serializable
 enum class RelocationType(val valueName: String) {
@@ -206,7 +86,7 @@ data class JsonMatch(val value: UInt, val relocation: Relocation? = null)
 data class JsonNext(val match: JsonMatch, val child: JsonNode)
 
 @Serializable
-data class MatchSymbol(val library: String, val name: String, val hash: String)
+data class MatchSymbol(val library: String, val name: String, val hash: String, val variant: UInt)
 
 @Serializable
 data class JsonNode(val skip: UInt, val offset: UInt, val next: List<JsonNext>, val symbols: List<MatchSymbol>)
@@ -369,22 +249,25 @@ class RelocationMatches(
 }
 
 class SymbolDatabase(private val database: Path) {
-    private val symbols: Map<String, Map<String, Map<String, Symbol>>>
+    private val symbols: Map<String, Map<String, Map<String, Map<UInt, Symbol>>>>
     private val symbolsByName: Map<String, List<Symbol>>
     private val tree: SymbolTree
 
     init {
         val symbolsJson = (database / "symbols.json").toFile()
         val jsonSymbols =
-            Json.decodeFromStream<Map<String, Map<String, Map<String, JsonSymbol>>>>(symbolsJson.inputStream())
-        val symbols = mutableMapOf<String, MutableMap<String, MutableMap<String, Symbol>>>()
+            Json.decodeFromStream<Map<String, Map<String, Map<String, Map<String, JsonSymbol>>>>>(symbolsJson.inputStream())
+        val symbols = mutableMapOf<String, MutableMap<String, MutableMap<String, MutableMap<UInt, Symbol>>>>()
         val symbolsByName = mutableMapOf<String, MutableList<Symbol>>()
         for ((library, names) in jsonSymbols) {
             for ((name, hashes) in names) {
-                for ((hash, symbol) in hashes) {
-                    val newSymbol = Symbol(symbol, name, hash)
-                    symbols.getOrPut(library) { mutableMapOf() }.getOrPut(name) { mutableMapOf() }[hash] = newSymbol
-                    symbolsByName.getOrPut(name) { mutableListOf() }.add(newSymbol)
+                for ((hash, variants) in hashes) {
+                    for ((variantHash, symbol) in variants) {
+                        val newSymbol = Symbol(symbol, name, hash, variantHash.toUInt(16))
+                        symbols.getOrPut(library) { mutableMapOf() }.getOrPut(name) { mutableMapOf() }
+                            .getOrPut(hash) { mutableMapOf() }[newSymbol.variantHash] = newSymbol
+                        symbolsByName.getOrPut(name) { mutableListOf() }.add(newSymbol)
+                    }
                 }
             }
         }
@@ -398,8 +281,8 @@ class SymbolDatabase(private val database: Path) {
     fun scan(memory: ProgramMemory, offset: UInt): List<Symbol> {
         val candidates = tree.findMatches(memory, offset)
         val symbolList = mutableListOf<Symbol>()
-        for ((library, name, hash) in candidates) {
-            val symbol = find(library, name, hash) ?: continue
+        for ((library, name, hash, variant) in candidates) {
+            val symbol = find(library, name, hash, variant) ?: continue
             if (symbol.matches(memory, offset)) {
                 symbolList.add(symbol)
             }
@@ -407,19 +290,10 @@ class SymbolDatabase(private val database: Path) {
         return symbolList
     }
 
-    fun findMatches(memory: ProgramMemory, offset: UInt, name: String): List<Symbol> {
-        val candidatesWithName = find(name)
-        val candidatesAtAddress = scan(memory, offset).toSet()
-        return candidatesWithName.intersect(candidatesAtAddress).toList()
-    }
-
-    fun find(library: String, name: String, hash: String): Symbol? {
+    private fun find(library: String, name: String, hash: String, variant: UInt): Symbol? {
         val names = symbols[library] ?: return null
         val hashes = names[name] ?: return null
-        return hashes[hash]
-    }
-
-    fun find(name: String): List<Symbol> {
-        return symbolsByName[name] ?: listOf()
+        val variants = hashes[hash] ?: return null
+        return variants[variant]
     }
 }

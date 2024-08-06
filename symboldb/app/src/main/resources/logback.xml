@@ -1,0 +1,15 @@
+<configuration debug="true">
+    <appender name="FILE" class="ch.qos.logback.core.FileAppender">
+        <file>tests.log</file>
+        <append>false</append>
+        <encoder>
+            <pattern>%msg%n</pattern>
+        </encoder>
+    </appender>
+    <root level="debug">
+        <appender-ref ref="FILE" />
+    </root>
+    <root level="trace">
+        <appender-ref ref="FILE" />
+    </root>
+</configuration>
