@@ -74,6 +74,11 @@ class CheckDependenciesAction(private val instance: SymbolInstance) : Resolution
     override fun execute(addressMap: AddressMap, resolver: SymbolResolver) {
         logger.debug { "Try resolving dependencies of %s...".format(instance) }
         for ((name, dependency) in instance.dependencies) {
+            if (dependency.isExternal) {
+                resolver.resolveUnknown(name, dependency.address, dependency.address + 8u)
+                continue
+            }
+
             logger.debug {
                 "  ...try resolving dependency %s @ %06X".format(
                     name, dependency.address.toLong()
@@ -82,8 +87,6 @@ class CheckDependenciesAction(private val instance: SymbolInstance) : Resolution
             val info = addressMap.getAddressInfo(dependency.address)
             val instances = info?.symbols?.filter { it.symbol.name == name } ?: listOf()
             if (instances.isEmpty()) {
-                //println("    -> unknown variant".format(name, address.toLong()))
-                //resolver.resolveUnknown(name, address, address + 8u)
                 throw AssertionError("unresolved dependency; should not happen")
             } else if (instances.count() > 1) {
                 if (differOnlyInLibrary(instances)) {
@@ -122,10 +125,8 @@ class CheckAdjacentAction(private val instance: SymbolInstance) : ResolutionActi
         } else if (successors.isEmpty()) {
             logger.debug { "    -> no candidates" }
         } else {
-            logger.debug { "    -> multiple candidates: %s".format(successors.joinToString { it.symbol.name }) }
-            if (resolver.areWeaklyResolvable(successors)) {
-                resolver.resolveWeakly(successors)
-            }
+            logger.debug { "    -> multiple candidates: %s".format(successors.joinToString(", ") { it.symbol.toString() }) }
+            resolver.resolveWeakly(successors)
         }
     }
 

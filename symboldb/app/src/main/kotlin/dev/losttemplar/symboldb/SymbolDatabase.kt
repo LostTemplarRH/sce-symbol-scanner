@@ -190,9 +190,8 @@ class SymbolTree(private val root: MatchNode) {
             val value = memory.readWord(offset + node.offset)
             val matches = node.getMatches(value)
             for (match in matches) {
-                if (match.isLeaf()) {
-                    symbols.addAll(match.symbols)
-                } else {
+                symbols.addAll(match.symbols)
+                if (!match.isLeaf()) {
                     stack.add(match)
                 }
             }

@@ -1,6 +1,6 @@
 package dev.losttemplar.symboldb
 
-data class SymbolDependency(val address: UInt, val isLocal: Boolean)
+data class SymbolDependency(val address: UInt, val isLocal: Boolean, val isExternal: Boolean)
 
 class SymbolInstance(
     val address: UInt,

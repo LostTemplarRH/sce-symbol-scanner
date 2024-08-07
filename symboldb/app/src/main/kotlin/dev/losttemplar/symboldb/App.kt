@@ -9,7 +9,6 @@ import com.github.ajalt.clikt.parameters.types.file
 import com.github.ajalt.clikt.parameters.types.path
 import net.fornwall.jelf.ElfFile
 import net.fornwall.jelf.ElfSectionHeader
-import java.io.File
 import java.nio.file.Path
 import java.nio.file.Paths
 import kotlin.io.path.div
@@ -17,7 +16,6 @@ import kotlin.io.path.div
 class Cli : CliktCommand() {
     override fun run() {}
 }
-
 
 interface ProgramMemory {
     fun readWord(offset: UInt): UInt
@@ -30,10 +28,7 @@ interface ProgramMemory {
 
 fun ByteArray.getUIntAt(index: Int): UInt {
     require(index >= 0 && index + 4 <= this.size) { "Index out of bounds for UInt" }
-    return ((this[index].toUInt() and 0xFFu) or
-            ((this[index + 1].toUInt() and 0xFFu) shl 8) or
-            ((this[index + 2].toUInt() and 0xFFu) shl 16) or
-            ((this[index + 3].toUInt() and 0xFFu) shl 24))
+    return ((this[index].toUInt() and 0xFFu) or ((this[index + 1].toUInt() and 0xFFu) shl 8) or ((this[index + 2].toUInt() and 0xFFu) shl 16) or ((this[index + 3].toUInt() and 0xFFu) shl 24))
 }
 
 fun ByteArray.setUIntAt(index: Int, value: UInt) {
@@ -75,28 +70,24 @@ data class SymbolEntry(
 )
 
 fun dumpByLibrary(result: ScanResult) {
-    val resolved =
-        result.resolved.entries.map {
-            SymbolEntry(
-                it.key,
-                true,
-                listOf(
-                    SymbolInfo(
-                        it.value.symbol.name,
-                        it.value.actualSize,
-                        it.value.symbol
-                    )
+    val resolved = result.resolved.entries.map {
+        SymbolEntry(
+            it.key, true, listOf(
+                SymbolInfo(
+                    it.value.symbol.name, it.value.actualSize, it.value.symbol
                 )
             )
-        }
-    val unresolved = result.unresolved.entries.map {
-        SymbolEntry(
-            it.key,
-            false,
-            it.value.map { u ->
-                SymbolInfo(u.symbol.name, u.actualSize, u.symbol)
-            }
         )
+    }
+    val unresolved = result.unresolved.entries.map {
+        SymbolEntry(it.key, false, it.value.map { u ->
+            SymbolInfo(u.symbol.name, u.actualSize, u.symbol)
+        })
+    }
+    val weaklyResolved = result.weaklyResolved.entries.map {
+        SymbolEntry(it.key, true, it.value.map { u ->
+            SymbolInfo(u.symbol.name, u.actualSize, u.symbol)
+        })
     }
     val unknown = result.unknownVariants.entries.map {
         SymbolEntry(
@@ -104,20 +95,17 @@ fun dumpByLibrary(result: ScanResult) {
         )
     }
 
-    val entries = (resolved + unresolved + unknown).sortedBy { it.address }
+    val entries = (resolved + unresolved + unknown + weaklyResolved).sortedBy { it.address }
 
     val libraries = mutableListOf<Pair<String, MutableList<Pair<UInt, SymbolEntry>>>>()
     for (entry in entries) {
-        //assert(libraries.isEmpty() || entry.address == libraries.last().second.last().first + libraries.last().second.last().second.actualSize)
-        //println("%06X".format(entry.address.toLong()))
-        val library: String =
-            if (entry.resolved) {
-                entry.symbols.first().symbol!!.library
-            } else if (entry.symbols.count() > 1) {
-                "unknown"
-            } else {
-                "unknown"
-            }
+        val library: String = if (entry.resolved) {
+            entry.symbols.first().symbol!!.library
+        } else if (entry.symbols.count() > 1) {
+            "unknown"
+        } else {
+            "unknown"
+        }
 
         if (libraries.isNotEmpty()) {
             if (library == libraries.last().first) {
@@ -140,9 +128,9 @@ fun dumpByLibrary(result: ScanResult) {
 }
 
 class Scan : CliktCommand() {
-    private val output by option("-o", "--output").path(canBeFile = false)
-    private val game by option("-g", "--game")
     private val database by option("-d", "--database").path(mustExist = true, canBeFile = false).required()
+    private val output by option("-o", "--output").path(canBeDir = false).required()
+    private val logFile by option("-l", "--log-file").path(canBeDir = false)
     private val input by argument().file(mustExist = true)
 
     override fun run() {
@@ -163,32 +151,30 @@ class Scan : CliktCommand() {
 
         dumpByLibrary(scanResult!!)
 
-        /*
-        val outputPath: Path = output?.toAbsolutePath() ?: Paths.get("").toAbsolutePath()
-        val outputName = (game ?: input.nameWithoutExtension) + ".csv"
-        val outputFilePath = outputPath / outputName
-        println("Writing to $outputFilePath")
-        val file = outputFilePath.toFile()
+        println("Writing to $output")
+        val file = output.toFile()
         // Ensure the file exists
         if (!file.exists()) {
             file.createNewFile()
         }
         val out = file.bufferedWriter()
-        val sortedList = scanResult!!.resolved.toList().sortedBy { it.first }.toList()
-        for ((address, symbol) in sortedList.sortedBy { it.first }) {
+        val resolved = scanResult.resolved.entries.map { Pair(it.key, it.value) }.toMutableList()
+        scanResult.weaklyResolved.forEach { resolved.addAll(it.value.map { v -> Pair(it.key, v) }) }
+        val sortedList = resolved.sortedBy { it.first }
+        for ((address, symbol) in sortedList) {
             out.write(
-                "%06X,%s,%s,%s".format(
+                "%08X,%s,%d,%s,%s,%08x".format(
                     address.toLong(),
-                    symbol.name,
-                    symbol.library,
-                    symbol.hash.toHexString()
+                    symbol.symbol.name,
+                    symbol.symbol.size.toLong(),
+                    symbol.symbol.library,
+                    symbol.symbol.hash.toHexString(),
+                    symbol.symbol.variantHash.toLong()
                 )
             )
             out.newLine()
         }
         out.close()
-        }
-        */
     }
 }
 

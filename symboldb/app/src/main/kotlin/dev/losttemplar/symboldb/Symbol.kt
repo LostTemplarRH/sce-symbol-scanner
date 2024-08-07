@@ -131,7 +131,7 @@ class Symbol(
     override fun toString(): String {
         return "%s[%d]".format(
             uniqueName(),
-            size,
+            size.toLong(),
         )
     }
 
@@ -163,7 +163,11 @@ class Symbol(
             assert(success)
         }
         return dependencies.filter { it.value.first.isFullyDefined() }
-            .mapValues { SymbolDependency(it.value.first.toUInt()!!, it.value.second) }
+            .mapValues { SymbolDependency(it.value.first.toUInt()!!, it.value.second, checkIsExternal(it.key)) }
             .toMap()
+    }
+
+    private fun checkIsExternal(dependency: String): Boolean {
+        return name == "_start" && dependency == "main"
     }
 }

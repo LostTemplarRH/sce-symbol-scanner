@@ -71,8 +71,13 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) : SymbolResolver {
         logger.debug { " ...resolving weakly.".format(instances.first().address.toLong()) }
         val representative = instances.first()
         addressMap.retainAll(instances)
-        addressMap.resolve(representative.address) { discard(it.address) }
-        actions.add(CheckDependenciesAction(representative))
+        val toRemove = mutableListOf<SymbolInstance>()
+        addressMap.resolve(representative.address) {
+            discard(it.address)
+            toRemove.addAll(it.symbols)
+        }
+        toRemove.forEach { remove(it, StatusReason.AddressDiscarded) }
+        instances.forEach { symbolMap.weaklyResolve(it) }
         if (instances.all { it.symbol.library == instances.first().symbol.library }) {
             actions.add(CheckAdjacentAction(representative))
         }
@@ -87,18 +92,18 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) : SymbolResolver {
 
         symbolMap.resolve(instance, reason)
         addressMap.retain(instance)
-        addressMap.resolve(instance.address) { discard(it.address) }
-        //removeDependentConflicts(instance)
+        val toRemove = mutableListOf<SymbolInstance>()
+        addressMap.resolve(instance.address) {
+            discard(it.address)
+            toRemove.addAll(it.symbols)
+        }
+        toRemove.forEach { remove(it, StatusReason.AddressDiscarded) }
+        removeVariants(instance)
+        removeDependentConflicts(instance)
         actions.add(CheckDependenciesAction(instance))
         actions.add(CheckAdjacentAction(instance))
         resolutionStatus[instance.address] = ResolutionStatus.RESOLVED
-        logger.debug {
-            " ...resolved %06X-%06X -> %s.".format(
-                instance.address.toLong(),
-                instance.end.toLong(),
-                instance.symbol.name
-            )
-        }
+        logger.debug { " ...resolved $instance." }
     }
 
     override fun isResolvable(instance: SymbolInstance): Boolean = instance.symbol.staticSize() >= 8u * 16u
@@ -112,45 +117,36 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) : SymbolResolver {
 
     override fun resolveUnknown(name: String, start: UInt, end: UInt) {
         unknownVariants[start] = UnknownSymbol(name, 8u)
-        //addressMap.clear(start, end)
     }
 
     override fun resolutionStatus(address: UInt): ResolutionStatus =
         resolutionStatus[address] ?: ResolutionStatus.DISCARDED
 
-    /*
     private fun removeVariants(instance: SymbolInstance) {
         // Global means only one symbol with this name should appear in the entire executable.
         if (instance.symbol.scope == SymbolScope.GLOBAL) {
             val variants = symbolMap.getVariants(instance)
-            println(" ...remove variants (%s)".format(variants.joinToString(", ") { it.symbol.library }))
+            logger.trace { " ...remove variants (%s)".format(variants.joinToString(", ") { it.toString() }) }
             for (variant in variants) {
-                remove(variant)
-                for (dependent in symbolMap.getDependents(variant)) {
-                    remove(dependent)
-                }
+                remove(variant, StatusReason.OtherVariantResolved)
             }
         }
     }
 
     private fun removeDependentConflicts(instance: SymbolInstance) {
-        println(
-            " ...checking reverse dependents of %s @ %06X".format(
-                instance.symbol.name,
-                instance.address.toLong()
-            )
-        )
+        logger.debug { " ...checking reverse dependents of $instance" }
+
         val dependents = symbolMap.getDependents(instance).groupBy { it.address }.toMap()
         for ((address, symbols) in dependents) {
-            println("   - %s @ %06X".format(symbols.joinToString(", ") { it.symbol.name }, address.toLong()))
-            if (symbols.count() > 1) continue
-            val dependent = symbols.first()
-            if (isUnresolved(resolutionStatus(dependent.address))) {
-                actions.add(ResolveAction(dependent))
+            logger.trace {
+                "   - %07X: %s".format(
+                    address.toLong(),
+                    symbols.joinToString(", ") { it.symbol.toString() })
             }
+            val toRemove = addressMap.getAddressInfo(address)!!.symbols.filter { !symbols.contains(it) }
+            toRemove.forEach { remove(it, StatusReason.InconsistentPairing) }
         }
     }
-    */
 
     override fun remove(instance: SymbolInstance, reason: StatusReason) {
         logger.debug { " ...removed %s because of %s".format(instance.toString(), reason.toString()) }
@@ -168,9 +164,16 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) : SymbolResolver {
         for (offset in 0u..<memory.size() step 4) {
             val address = memory.toAddress(offset)
             val symbols = symbolDB.scan(memory, offset).map { makeSymbolInstance(memory, address, it) }
-                .filter { it.isViable(memory, libraryVersions) }
+                .filter {
+                    val isViable = it.isViable(memory, libraryVersions)
+                    if (!isViable) {
+                        logger.trace { "Discarding $it; not viable" }
+                    }
+                    isViable
+                }
             instances.addAll(symbols)
         }
+
         logger.debug { "Found %d symbol instances".format(instances.count()) }
         symbolMap = SymbolMap(instances)
         val filteredInstances = filterIncompleteDependencies(instances)
@@ -180,105 +183,8 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) : SymbolResolver {
         resolutionStatus.putAll(addresses.map { Pair(it, ResolutionStatus.UNRESOLVED) })
     }
 
-    private class IncompleteDependencyFilter(val symbolMap: SymbolMap) {
-        val incomplete = mutableSetOf<SymbolInstance>()
-        val complete = mutableSetOf<SymbolInstance>()
-        val removed = mutableSetOf<SymbolInstance>()
-        private val inflight = mutableSetOf<SymbolInstance>()
-
-        fun filter(instances: Collection<SymbolInstance>) {
-            for (instance in instances) {
-                if (removed.contains(instance) || incomplete.contains(instance) || complete.contains(instance) || instance.dependencies.isEmpty()) continue
-                inflight.clear()
-                filter(instance, 0)
-            }
-        }
-
-        private fun filter(instance: SymbolInstance, depth: Int): Boolean {
-            if (inflight.contains(instance)) {
-                logger.trace { "%s└─recursion detected: %s ✔".format("│ ".repeat(depth), instance) }
-                // Assume completeness because
-                //  a) the dependency exists (it's recursion after all)
-                //  b) if the call chain is incomplete somewhere, it will still get found out
-                return false
-            }
-            inflight.add(instance)
-            logger.trace { "%schecking %s".format("│ ".repeat(depth), instance) }
-            var isIncomplete = false
-            for ((name, dependency) in instance.dependencies) {
-                val instances = symbolMap.getInstances(name, dependency.address)
-                if (dependency.isLocal) {
-                    for (i in instances) {
-                        if (i.symbol.library != instance.symbol.library) {
-                            removed.add(i)
-                        }
-                    }
-                }
-                val candidates = eliminateIdenticals(instances)
-                if (candidates.isEmpty()) {
-                    logger.trace {
-                        "%s│ dependency %s@%07X not found ✘".format(
-                            "│ ".repeat(depth),
-                            name,
-                            dependency.address.toLong()
-                        )
-                    }
-                    isIncomplete = true
-                }
-
-                val matches = mutableListOf<SymbolInstance>()
-                for (candidate in candidates) {
-                    if (!filter(candidate, depth + 1)) {
-                        matches.add(candidate)
-                    }
-                }
-                if (matches.isEmpty()) {
-                    isIncomplete = true
-                } else if (matches.count() > 1) {
-                    for (match in matches) {
-                        logger.trace { "More than one dependency matches:" }
-                        logger.trace {
-                            "  - %s ; %s".format(
-                                match,
-                                match.dependencies.entries.toList()
-                                    .joinToString { "%s:%07X\n".format(it.key, it.value.address.toLong()) })
-                        }
-                    }
-                    //throw AssertionError("more than one dependency matches; should not happen")
-                }
-            }
-            if (isIncomplete) {
-                logger.trace { "%s└─▶ %s ✘".format("│ ".repeat(depth), instance) }
-                incomplete.add(instance)
-            } else {
-                logger.trace { "%s└─▶ %s ✔".format("│ ".repeat(depth), instance) }
-                complete.add(instance)
-            }
-            inflight.remove(instance)
-            return isIncomplete
-        }
-
-        private data class SymbolUniqueness(
-            val name: String,
-            val hash: String,
-            val dependencies: Map<String, SymbolDependency>,
-            val size: UInt
-        )
-
-        private fun eliminateIdenticals(candidates: Collection<SymbolInstance>): List<SymbolInstance> {
-            return candidates.distinctBy {
-                SymbolUniqueness(
-                    it.symbol.name,
-                    it.symbol.hash.toHexString(),
-                    it.dependencies,
-                    it.symbol.size
-                )
-            }
-        }
-    }
-
     private fun filterIncompleteDependencies(instances: Collection<SymbolInstance>): List<SymbolInstance> {
-        val filter = IncompleteDependencyFilter(symbolMap)
+        val filter = DependencyFilter(symbolMap)
         logger.debug { "Filtering symbol instances with incomplete dependencies..." }
         filter.filter(instances)
         for (instance in filter.incomplete) {
