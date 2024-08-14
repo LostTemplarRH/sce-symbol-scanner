@@ -10,11 +10,14 @@ import kotlin.io.path.div
 
 
 enum class RelocationScope {
-    @JsonNames("local")
-    LOCAL,
+    @JsonNames("library")
+    LIBRARY,
 
-    @JsonNames("global")
-    GLOBAL,
+    @JsonNames("internal")
+    INTERNAL,
+
+    @JsonNames("external")
+    EXTERNAL,
 }
 
 
@@ -43,7 +46,8 @@ data class JsonSymbol(
     val size: UInt,
     val library: String,
     val scope: SymbolScope,
-    val multiple: Boolean,
+    @JsonNames("is_interface")
+    val isInterface: Boolean,
     @JsonNames("version_ref")
     val versionReference: String,
     val versions: List<String>,
@@ -144,7 +148,7 @@ class SymbolTree(private val root: MatchNode) {
                     val node = traversal.node
                     val children = postStack.takeLast(node.next.count())
                     val next =
-                        RelocationType.values()
+                        RelocationType.entries
                             .associateWith { mutableMapOf<UInt, MatchEdge>() }
                             .toMutableMap()
                     for ((i, child) in node.next.withIndex()) {
@@ -275,11 +279,17 @@ class SymbolDatabase(private val database: Path) {
 
         val treeJson = (database / "tree.json").toFile()
         this.tree = SymbolTree.readDatabase(treeJson)
+        annotatePrefixes()
+    }
+
+    private fun annotatePrefixes() {
+
     }
 
     fun scan(memory: ProgramMemory, offset: UInt): List<Symbol> {
         val candidates = tree.findMatches(memory, offset)
         val symbolList = mutableListOf<Symbol>()
+        // Double-check hashes
         for ((library, name, hash, variant) in candidates) {
             val symbol = find(library, name, hash, variant) ?: continue
             if (symbol.matches(memory, offset)) {

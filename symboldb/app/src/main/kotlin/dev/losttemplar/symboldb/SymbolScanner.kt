@@ -171,7 +171,12 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) : SymbolResolver {
                     }
                     isViable
                 }
-            instances.addAll(symbols)
+            // remove prefixes (variants of a function with the same where one is exactly the beginning of the other)
+            // TODO: this information is actually also given by the scanning tree...
+            val prefixesRemoved =
+                symbols.groupBy { Triple(it.name, it.library, it.dependencies) }
+                    .map { entry -> entry.value.maxByOrNull { it.size }!! }
+            instances.addAll(prefixesRemoved)
         }
 
         logger.debug { "Found %d symbol instances".format(instances.count()) }

@@ -149,7 +149,7 @@ class Scan : CliktCommand() {
             }
         }
 
-        dumpByLibrary(scanResult!!)
+        //dumpByLibrary(scanResult!!)
 
         println("Writing to $output")
         val file = output.toFile()
@@ -158,7 +158,7 @@ class Scan : CliktCommand() {
             file.createNewFile()
         }
         val out = file.bufferedWriter()
-        val resolved = scanResult.resolved.entries.map { Pair(it.key, it.value) }.toMutableList()
+        val resolved = scanResult!!.resolved.entries.map { Pair(it.key, it.value) }.toMutableList()
         scanResult.weaklyResolved.forEach { resolved.addAll(it.value.map { v -> Pair(it.key, v) }) }
         val sortedList = resolved.sortedBy { it.first }
         for ((address, symbol) in sortedList) {

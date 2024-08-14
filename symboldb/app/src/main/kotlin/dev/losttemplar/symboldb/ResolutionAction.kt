@@ -20,7 +20,7 @@ class CheckAddressAction(private val address: UInt) : ResolutionAction {
     override fun execute(addressMap: AddressMap, resolver: SymbolResolver) {
         logger.debug { "Checking address %06X".format(address.toLong()) }
         val info = addressMap.getAddressInfo(address) ?: return
-        logger.debug { " ...with symbols %s".format(info.symbols.joinToString(",") { it.symbol.name }) }
+        logger.debug { " ...with symbols %s".format(info.symbols.joinToString(", ") { it.toString() }) }
         if (info.symbols.isEmpty()) {
             resolver.discard(address)
         } else if (info.symbols.count() == 1) {

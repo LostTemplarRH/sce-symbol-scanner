@@ -21,7 +21,7 @@ data class SymbolRelocation(val symbol: String, val type: RelocationType, val sc
     constructor (jsonRelocation: JsonRelocation) : this(
         jsonRelocation.symbol,
         jsonRelocation.type,
-        jsonRelocation.scope ?: RelocationScope.GLOBAL
+        jsonRelocation.scope ?: RelocationScope.INTERNAL
     )
 
     fun disabled(value: UInt): UInt {
@@ -86,6 +86,7 @@ class Symbol(
     val size: UInt,
     val name: String,
     val scope: SymbolScope,
+    val isInterface: Boolean,
     val hash: ByteArray,
     val variantHash: UInt,
     val library: String,
@@ -99,6 +100,7 @@ class Symbol(
         symbol.size,
         name,
         symbol.scope,
+        symbol.isInterface,
         hash.hexToByteArray(),
         variantHash,
         symbol.library,
@@ -148,7 +150,7 @@ class Symbol(
     }
 
     fun resolveDependencies(memory: ProgramMemory, address: UInt): Map<String, SymbolDependency> {
-        val dependencies = mutableMapOf<String, Pair<MaskedValue, Boolean>>()
+        val dependencies = mutableMapOf<String, Triple<MaskedValue, Boolean, Boolean>>()
         for ((relOffset, relocation) in relocations.filter {
             it.value.type == RelocationType.MIPS_26 && !it.value.symbol.startsWith(
                 "."
@@ -156,18 +158,18 @@ class Symbol(
         }) {
             val word = memory.readWord(address + relOffset)
             val partial = relocation.readPartialAddress(word)
-            val masked = dependencies.getOrPut(relocation.symbol) { Pair(MaskedValue(), false) }.first
+            val masked = dependencies.getOrPut(relocation.symbol) { Triple(MaskedValue(), false, false) }.first
             val success = masked.apply(partial)
             dependencies[relocation.symbol] =
-                Pair(masked, dependencies[relocation.symbol]!!.second || relocation.scope == RelocationScope.LOCAL)
+                Triple(
+                    masked,
+                    dependencies[relocation.symbol]!!.second || relocation.scope == RelocationScope.LIBRARY,
+                    dependencies[relocation.symbol]!!.third || relocation.scope == RelocationScope.EXTERNAL
+                )
             assert(success)
         }
         return dependencies.filter { it.value.first.isFullyDefined() }
-            .mapValues { SymbolDependency(it.value.first.toUInt()!!, it.value.second, checkIsExternal(it.key)) }
+            .mapValues { SymbolDependency(it.value.first.toUInt()!!, it.value.second, it.value.third) }
             .toMap()
-    }
-
-    private fun checkIsExternal(dependency: String): Boolean {
-        return name == "_start" && dependency == "main"
     }
 }

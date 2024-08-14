@@ -10,6 +10,10 @@ class SymbolInstance(
 ) {
     val start: UInt get() = address
     val end: UInt get() = address + actualSize
+    val name: String get() = symbol.name
+    val size: UInt get() = symbol.size
+    val library: String get() = symbol.library
+    val isInterface: Boolean get() = symbol.isInterface
 
     fun isViable(memory: ProgramMemory, libraryVersions: Map<String, Version>): Boolean {
         for ((_, dependency) in dependencies) {

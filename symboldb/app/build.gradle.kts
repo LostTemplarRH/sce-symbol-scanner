@@ -24,3 +24,11 @@ application {
     // Define the main class for the application.
     mainClass = "dev.losttemplar.symboldb.AppKt"
 }
+
+tasks.named<JavaExec>("run") {
+    if (project.hasProperty("cwd")) {
+        println("ABC")
+        val cwd = project.properties["cwd"]!!
+        workingDir(file(cwd))
+    }
+}
