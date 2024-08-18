@@ -5,7 +5,7 @@ import kotlinx.serialization.json.JsonNames
 import java.security.MessageDigest
 
 private fun convertVersions(versions: Collection<String>): Set<Version> {
-    return versions.map { Version.fromString(it)!! }.toSet()
+    return versions.mapNotNull { Version.fromString(it) }.toSet()
 }
 
 @Serializable
@@ -115,9 +115,6 @@ class Symbol(
             val disabled = relocation.disabled(bytes.getUIntAt(relOffset.toInt()))
             bytes.setUIntAt(relOffset.toInt(), disabled)
         }
-        if (bytes.size < 16) {
-            bytes += name.encodeToByteArray()
-        }
         val digest = digester.digest(bytes)
         return digest.contentEquals(hash)
     }
@@ -154,7 +151,7 @@ class Symbol(
         for ((relOffset, relocation) in relocations.filter {
             it.value.type == RelocationType.MIPS_26 && !it.value.symbol.startsWith(
                 "."
-            )
+            ) && !it.value.symbol.startsWith("<")
         }) {
             val word = memory.readWord(address + relOffset)
             val partial = relocation.readPartialAddress(word)

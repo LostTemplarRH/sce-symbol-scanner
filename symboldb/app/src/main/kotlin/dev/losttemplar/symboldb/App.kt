@@ -69,6 +69,7 @@ data class SymbolEntry(
     val symbols: List<SymbolInfo>,
 )
 
+/*
 fun dumpByLibrary(result: ScanResult) {
     val resolved = result.resolved.entries.map {
         SymbolEntry(
@@ -126,6 +127,7 @@ fun dumpByLibrary(result: ScanResult) {
         }
     }
 }
+*/
 
 class Scan : CliktCommand() {
     private val database by option("-d", "--database").path(mustExist = true, canBeFile = false).required()
@@ -158,8 +160,8 @@ class Scan : CliktCommand() {
             file.createNewFile()
         }
         val out = file.bufferedWriter()
-        val resolved = scanResult!!.resolved.entries.map { Pair(it.key, it.value) }.toMutableList()
-        scanResult.weaklyResolved.forEach { resolved.addAll(it.value.map { v -> Pair(it.key, v) }) }
+        val resolved = scanResult!!.resolved.flatMap { (key, values) -> values.map { value -> key to value } }
+        //scanResult.weaklyResolved.forEach { resolved.addAll(it.value.map { v -> Pair(it.key, v) }) }
         val sortedList = resolved.sortedBy { it.first }
         for ((address, symbol) in sortedList) {
             out.write(

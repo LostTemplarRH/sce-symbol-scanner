@@ -2,36 +2,33 @@ package dev.losttemplar.symboldb
 
 import java.util.*
 
-enum class ResolutionStatus {
-    UNRESOLVED,
-    WEAKLY_RESOLVED,
-    RESOLVED,
-    DISCARDED,
-}
 
-fun isAtLeastWeaklyResolved(status: ResolutionStatus): Boolean =
-    status == ResolutionStatus.RESOLVED || status == ResolutionStatus.WEAKLY_RESOLVED
-
-fun isUnresolved(status: ResolutionStatus): Boolean = status == ResolutionStatus.UNRESOLVED
-
-
-class AddressInfo(val address: UInt) {
+class AddressInstance(val address: UInt) {
     val symbols = mutableSetOf<SymbolInstance>()
 }
 
+interface AddressMapObserver {
+    fun addressAdded(addressInstance: AddressInstance)
+    fun addressRemoved(addressInstance: AddressInstance)
+    fun addressSymbolRemoved(addressInstance: AddressInstance, instance: SymbolInstance)
+}
+
 class AddressMap(instances: Iterable<SymbolInstance>) {
-    private data class LinkedAddressInfo(val info: AddressInfo) {
+    private data class LinkedAddressInfo(val info: AddressInstance) {
         var previous: LinkedAddressInfo? = null
         var next: LinkedAddressInfo? = null
     }
 
     private val addresses = TreeMap<UInt, LinkedAddressInfo>()
+    private val endingAt = mutableMapOf<UInt, MutableSet<SymbolInstance>>()
 
     init {
         var last: LinkedAddressInfo? = null
         for (instance in instances.sortedBy { it.address }) {
+            endingAt.getOrPut(instance.end) { mutableSetOf() }.add(instance)
+
             if (last == null) {
-                last = LinkedAddressInfo(AddressInfo(instance.address))
+                last = LinkedAddressInfo(AddressInstance(instance.address))
                 last.info.symbols.add(instance)
                 addresses[instance.address] = last
                 continue
@@ -41,7 +38,7 @@ class AddressMap(instances: Iterable<SymbolInstance>) {
                 continue
             }
 
-            val new = LinkedAddressInfo(AddressInfo(instance.address))
+            val new = LinkedAddressInfo(AddressInstance(instance.address))
             new.info.symbols.add(instance)
             new.previous = last
             last.next = new
@@ -50,35 +47,29 @@ class AddressMap(instances: Iterable<SymbolInstance>) {
         }
     }
 
-    fun getAddressInfo(address: UInt): AddressInfo? = addresses[address]?.info
-
-    fun entryAddresses(): List<UInt> = addresses.keys.toList()
-
-    fun symbolCount(address: UInt): UInt {
-        val info = addresses[address]?.info ?: return 0u
-        return info.symbols.count().toUInt()
-    }
+    fun getAddressInfo(address: UInt): AddressInstance? = addresses[address]?.info
 
     fun getSuccessors(instance: SymbolInstance): List<SymbolInstance> {
         return addresses[instance.end]?.info?.symbols?.toList() ?: listOf()
     }
 
-    fun getPredecessors(instance: SymbolInstance): List<SymbolInstance> {
-        return listOf()
+    fun getPredecessors(instance: SymbolInstance): Set<SymbolInstance> {
+        return endingAt[instance.start] ?: setOf()
     }
 
     /**
      * Remove all symbols that overlap with any symbol starting at the given address.
      */
-    fun resolve(address: UInt, onRemove: (info: AddressInfo) -> Unit) {
-        val info = addresses[address] ?: return
-        val size = info.info.symbols.maxOf { it.actualSize }
-        val end = info.info.address + size
-        var current: LinkedAddressInfo? = info.next
+    fun removeRange(start: UInt, end: UInt, onRemove: (AddressInstance) -> Unit) {
+        val info = addresses[start]!!
+        var current: LinkedAddressInfo? = info
         val previous = info.previous
-        while (current != null && current.info.address >= address && current.info.address < end) {
+        while (current != null && current.info.address >= start && current.info.address < end) {
             onRemove(current.info)
             addresses.remove(current.info.address)
+            for (symbol in current.info.symbols) {
+                endingAt[symbol.end]!!.remove(symbol)
+            }
             current = current.next
         }
         val next = current
@@ -86,53 +77,23 @@ class AddressMap(instances: Iterable<SymbolInstance>) {
         if (next != null) next.previous = next
     }
 
-    fun clear(start: UInt, end: UInt) {
+    fun remove(instance: SymbolInstance): AddressInstance? {
+        val current = addresses[instance.address] ?: return null
+        current.info.symbols.remove(instance)
+        endingAt[instance.end]!!.remove(instance)
+        return current.info
+    }
+
+    fun forEach(start: UInt, end: UInt, f: (AddressInstance) -> Unit) {
         val (_, info) = addresses.floorEntry(start) ?: return
         var current: LinkedAddressInfo? = info
-        val previous = info.previous
         while (current != null && current.info.address >= start && current.info.address < end) {
-            addresses.remove(current.info.address)
+            f(current.info)
             current = current.next
         }
-        val next = current
-        if (previous != null) previous.next = next
-        if (next != null) next.previous = next
     }
 
-    fun get(start: UInt, end: UInt): List<SymbolInstance> {
-        val (_, info) = addresses.floorEntry(start) ?: return listOf()
-        var current: LinkedAddressInfo? = info
-        val result = mutableListOf<SymbolInstance>()
-        while (current != null && current.info.address >= start && current.info.address < end) {
-            result.addAll(current.info.symbols)
-            current = current.next
-        }
-        return result
-    }
-
-    fun addresses(): MutableSet<UInt> = addresses.keys
-
-    fun retainAll(instances: Collection<SymbolInstance>): Boolean {
-        if (instances.isEmpty()) return false
-        val info = addresses[instances.first().address] ?: return false
-        return info.info.symbols.retainAll(instances)
-    }
-
-    fun retain(instance: SymbolInstance): Boolean {
-        val info = addresses[instance.address] ?: return false
-        return info.info.symbols.retainAll(listOf(instance))
-    }
-
-    fun remove(instance: SymbolInstance): Boolean {
-        val current = addresses[instance.address] ?: return false
-        current.info.symbols.remove(instance)
-        if (current.info.symbols.isEmpty()) {
-            val previous = current.previous
-            val next = current.next
-            addresses.remove(instance.address)
-            if (previous != null) previous.next = next
-            if (next != null) next.previous = previous
-        }
-        return true
+    fun forEach(f: (AddressInstance) -> Unit) {
+        addresses.forEach { f(it.value.info) }
     }
 }

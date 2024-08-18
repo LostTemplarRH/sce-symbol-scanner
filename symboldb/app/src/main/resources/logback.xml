@@ -6,10 +6,7 @@
             <pattern>%msg%n</pattern>
         </encoder>
     </appender>
-    <root level="debug">
+    <root level="trace">
         <appender-ref ref="FILE" />
     </root>
-    <!--<root level="trace">
-        <appender-ref ref="FILE" />
-    </root>-->
 </configuration>

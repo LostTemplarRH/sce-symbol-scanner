@@ -22,7 +22,12 @@ enum class RelocationScope {
 
 
 @Serializable
-data class JsonRelocation(val symbol: String, val type: RelocationType, val scope: RelocationScope? = null)
+data class JsonRelocation(
+    val symbol: String,
+    val type: RelocationType,
+    val scope: RelocationScope? = null,
+    val original: String? = null
+)
 
 
 @Serializable
@@ -48,9 +53,9 @@ data class JsonSymbol(
     val scope: SymbolScope,
     @JsonNames("is_interface")
     val isInterface: Boolean,
-    @JsonNames("version_ref")
-    val versionReference: String,
     val versions: List<String>,
+    @JsonNames("sdk")
+    val sdkVersions: List<String>,
     @JsonNames("compiler_versions")
     val compilerVersions: List<String>,
     val relocations: Map<UInt, JsonRelocation>,
@@ -110,12 +115,14 @@ class MatchNode(
     val next: List<IMatches> = listOf(),
 ) {
     fun prettyPrint(indent: Int) {
-        println("MatchNode(%d)".format(offset.toLong()).prependIndent("  ".repeat(indent)))
-        for ((symbol, hash) in symbols) {
-            println("%s -> %s".format(symbol, hash).prependIndent("  ".repeat(indent + 1)))
+        logger.trace { "├─ MatchNode(%d)".format(offset.toLong()).prependIndent("│ ".repeat(indent)) }
+        for ((library, name, hash, variant) in symbols) {
+            logger.trace {
+                "├─▶ %s.%s:%s.%08X".format(library, name, hash, variant.toLong()).prependIndent("│ ".repeat(indent + 1))
+            }
         }
         for (e in next) {
-            e.prettyPrint(indent + 2)
+            e.prettyPrint(indent + 1)
         }
     }
 
@@ -130,6 +137,43 @@ class MatchNode(
 
     fun isLeaf(): Boolean {
         return next.isEmpty()
+    }
+}
+
+class RelocationMatches(
+    val relocationType: RelocationType,
+    private val matches: Map<UInt, MatchEdge>,
+) : IMatches {
+    private val mask = makeMask(relocationType)
+
+    override fun description(): String {
+        return relocationType.toString()
+    }
+
+    override fun getMatches(value: UInt): List<MatchNode> {
+        val masked = value and mask
+        val match = matches[masked]
+        return match?.nodes ?: listOf()
+    }
+
+    override fun count(): UInt {
+        return matches.count().toUInt()
+    }
+
+    override fun prettyPrint(indent: Int) {
+        logger.trace {
+            "├─ RelocationMatches(%s)"
+                .format(relocationType.toString())
+                .prependIndent("│ ".repeat(indent))
+        }
+        for ((value, e) in matches) {
+            logger.trace {
+                "├─ [%08X / %d]".format(value.toLong(), value.toLong()).prependIndent("│ ".repeat(indent + 1))
+            }
+            for (v in e.nodes) {
+                v.prettyPrint(indent + 2)
+            }
+        }
     }
 }
 
@@ -202,6 +246,10 @@ class SymbolTree(private val root: MatchNode) {
         }
         return symbols
     }
+
+    fun prettyPrint() {
+        root.prettyPrint(0)
+    }
 }
 
 fun makeMask(relocationType: RelocationType): UInt {
@@ -213,41 +261,6 @@ fun makeMask(relocationType: RelocationType): UInt {
         RelocationType.MIPS_GPREL16 -> 0xffff0000u
         RelocationType.MIPS_LITERAL -> 0xffff0000u
         RelocationType.MIPS_32 -> 0u
-    }
-}
-
-class RelocationMatches(
-    val relocationType: RelocationType,
-    private val matches: Map<UInt, MatchEdge>,
-) : IMatches {
-    private val mask = makeMask(relocationType)
-
-    override fun description(): String {
-        return relocationType.toString()
-    }
-
-    override fun getMatches(value: UInt): List<MatchNode> {
-        val masked = value and mask
-        val match = matches[masked]
-        return match?.nodes ?: listOf()
-    }
-
-    override fun count(): UInt {
-        return matches.count().toUInt()
-    }
-
-    override fun prettyPrint(indent: Int) {
-        println(
-            "RelocationMatches(%s)"
-                .format(relocationType.toString())
-                .prependIndent("  ".repeat(indent))
-        )
-        for ((value, e) in matches) {
-            println("%d:".format(value.toLong()).prependIndent("  ".repeat(indent + 1)))
-            for (v in e.nodes) {
-                v.prettyPrint(indent + 2)
-            }
-        }
     }
 }
 
@@ -279,6 +292,7 @@ class SymbolDatabase(private val database: Path) {
 
         val treeJson = (database / "tree.json").toFile()
         this.tree = SymbolTree.readDatabase(treeJson)
+        //this.tree.prettyPrint()
         annotatePrefixes()
     }
 
