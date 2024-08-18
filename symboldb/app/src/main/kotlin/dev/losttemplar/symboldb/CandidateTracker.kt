@@ -6,6 +6,7 @@ class CandidateTracker(instances: Collection<SymbolInstance>) {
     private val addressMap = AddressMap(instances)
     private val resolveCandidates = TreeMap<UInt, MutableSet<SymbolInstance>>()
     private val disambiguateCandidates = mutableSetOf<UInt>()
+    private val equivalencies = mutableSetOf<UInt>()
 
     private val byStatus =
         enumValues<ResolutionStatus>().associateWith { mutableSetOf<SymbolInstance>() }.toMutableMap()
@@ -30,6 +31,8 @@ class CandidateTracker(instances: Collection<SymbolInstance>) {
     fun hasDisambiguateCandidates(): Boolean = disambiguateCandidates.isNotEmpty()
 
     fun getByStatus(status: ResolutionStatus): Set<SymbolInstance> = byStatus[status]!!
+
+    fun getWeaklyResolved(): Set<UInt> = equivalencies
 
     fun getNextResolveCandidate(): SymbolInstance {
         val candidate = resolveCandidates.lastEntry().value.first()
@@ -94,6 +97,7 @@ class CandidateTracker(instances: Collection<SymbolInstance>) {
     fun resolve(instance: SymbolInstance, reason: ResolutionStatusReason) {
         addressMap.removeRange(instance.start, instance.end) {
             removeFromDisambiguateCandidates(instance.address)
+            equivalencies.remove(instance.address)
             for (symbol in it.symbols) {
                 if (symbol != instance) {
                     symbol.status = SymbolStatus(ResolutionStatus.DISCARDED, ResolutionStatusReason.AddressDiscarded)
@@ -102,6 +106,7 @@ class CandidateTracker(instances: Collection<SymbolInstance>) {
             }
         }
         removeFromResolveCandidates(instance)
+        equivalencies.remove(instance.address)
         changeStatus(instance, ResolutionStatus.RESOLVED, reason)
     }
 
@@ -117,6 +122,7 @@ class CandidateTracker(instances: Collection<SymbolInstance>) {
         val addressInstance = addressMap.remove(instance) ?: return
         if (addressInstance.symbols.count() == 1) {
             removeFromDisambiguateCandidates(addressInstance.address)
+            equivalencies.remove(addressInstance.address)
             addToResolveCandidates(addressInstance.symbols.first())
         } else {
             addToDisambiguateCandidates(addressInstance.address)
@@ -133,5 +139,17 @@ class CandidateTracker(instances: Collection<SymbolInstance>) {
         val addressInstance = addressMap.getAddressInfo(instance.address)!!
         val toRemove = addressInstance.symbols.filter { it != instance }.toList()
         toRemove.forEach { remove(it, reason) }
+    }
+
+    private fun retainAll(instances: Collection<SymbolInstance>, reason: ResolutionStatusReason) {
+        if (instances.isEmpty()) return
+        val addressInstance = addressMap.getAddressInfo(instances.first().address)!!
+        val toRemove = addressInstance.symbols.filter { !instances.contains(it) }.toList()
+        toRemove.forEach { remove(it, reason) }
+    }
+
+    fun weaklyResolve(instances: Collection<SymbolInstance>) {
+        retainAll(instances, ResolutionStatusReason.AdjacentLibrary)
+        equivalencies.add(instances.first().address)
     }
 }

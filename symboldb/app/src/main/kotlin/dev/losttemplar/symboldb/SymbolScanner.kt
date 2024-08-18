@@ -40,7 +40,7 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
                 }
                 val candidate = candidateTracker.getNextResolveCandidate()
                 logger.debug { "Try to resolve $candidate" }
-                if (candidate.symbol.staticSize() >= 16u * 8u) {
+                if (candidate.symbol.staticSize() >= 32u * 8u) {
                     resolveCandidate(candidate)
                 }
             }
@@ -113,8 +113,9 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
         var current: SymbolInstance? = instance
         val resolved = mutableListOf<SymbolInstance>()
         while (current != null) {
-            current = resolveSuccessor(current)
-            if (current != null) resolved.add(current)
+            val (isMatch, next) = resolveSuccessor(current)
+            current = next
+            if (isMatch) resolved.add(current!!)
         }
         return resolved
     }
@@ -123,35 +124,48 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
         var current: SymbolInstance? = instance
         val resolved = mutableListOf<SymbolInstance>()
         while (current != null) {
-            current = resolvePredecessor(current)
-            if (current != null) resolved.add(current)
+            val (isMatch, next) = resolvePredecessor(current)
+            current = next
+            if (isMatch) resolved.add(current!!)
         }
         return resolved
     }
 
-    private fun resolveSuccessor(instance: SymbolInstance): SymbolInstance? {
+    private fun resolveSuccessor(instance: SymbolInstance): Pair<Boolean, SymbolInstance?> {
         logger.debug { "Try resolving successor @ %08X".format(instance.end.toLong()) }
         val candidates =
             candidateTracker.getSuccessors(instance).filter { it.symbol.library == instance.symbol.library }
         return resolveNeighbor(candidates)
     }
 
-    private fun resolveNeighbor(candidates: Collection<SymbolInstance>): SymbolInstance? {
+    private fun resolveNeighbor(candidates: Collection<SymbolInstance>): Pair<Boolean, SymbolInstance?> {
         if (candidates.count() == 1) {
             val candidate = candidates.first()
             logger.debug { "  -> ✔ $candidate" }
             resolve(candidate, ResolutionStatusReason.AdjacentLibrary)
-            return candidate
+            return Pair(true, candidate)
         } else if (candidates.isEmpty()) {
             logger.debug { "  -> ✘ no candidates" }
-            return null
+            return Pair(false, null)
+        } else if (areEquivalent(candidates)) {
+            // Don't resolve, but continue scanning neighbors
+            logger.debug { "  -> ▼ continuing, but not resolving because equivalent:" }
+            candidates.forEach { logger.debug { "  - $it" } }
+            candidateTracker.weaklyResolve(candidates)
+            return Pair(false, candidates.first())
         } else {
             logger.debug { "  -> ✘ multiple candidates: %s".format(candidates.joinToString(", ") { it.symbol.toString() }) }
-            return null
+            return Pair(false, null)
         }
     }
 
-    private fun resolvePredecessor(instance: SymbolInstance): SymbolInstance? {
+    private fun areEquivalent(candidates: Collection<SymbolInstance>): Boolean {
+        if (candidates.isEmpty()) return true
+        val firstValue = candidates.first().equivalence()
+        return candidates.all { it.equivalence() == firstValue }
+    }
+
+    private fun resolvePredecessor(instance: SymbolInstance): Pair<Boolean, SymbolInstance?> {
         logger.debug { "Try resolving predecessor ending @ %08X".format(instance.start.toLong()) }
         val candidates =
             candidateTracker.getPredecessors(instance).filter { it.symbol.library == instance.symbol.library }
@@ -199,7 +213,10 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
 
     private fun buildResult(): ScanResult {
         val resolvedInstances = candidateTracker.getByStatus(ResolutionStatus.RESOLVED).toMutableSet()
-        equivalenceTracker.unfilter(resolvedInstances)
+        //equivalenceTracker.unfilter(resolvedInstances)
+        for (address in candidateTracker.getWeaklyResolved()) {
+            resolvedInstances.addAll(candidateTracker.getCandidates(address))
+        }
         val resolved = resolvedInstances.groupBy { it.address }
             .mapValues { it.value.map { instance -> ResolvedSymbol(instance.symbol, instance.actualSize) } }.toMap()
 
@@ -304,7 +321,8 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
             allInstances.remove(instance)
         }
 
-        val instances = equivalenceTracker.filter(allInstances)
+        //val instances = equivalenceTracker.filter(allInstances)
+        val instances = allInstances
 
         logger.debug { "Found %d symbol instances".format(instances.count()) }
         candidateTracker = CandidateTracker(instances)

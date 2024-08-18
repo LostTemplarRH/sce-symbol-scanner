@@ -30,8 +30,8 @@ data class SymbolInstanceEquivalence(val instance: SymbolInstance) {
         other as SymbolInstanceEquivalence
 
         if (instance.address != other.instance.address) return false
-        if (!instance.hash.contentEquals(other.instance.hash)) return false
-        if (instance.dependencies != other.instance.dependencies) return false
+        //if (!instance.hash.contentEquals(other.instance.hash)) return false
+        //if (instance.dependencies != other.instance.dependencies) return false
         if (instance.library != other.instance.library) return false
         if (instance.size != other.instance.size) return false
 
@@ -39,9 +39,9 @@ data class SymbolInstanceEquivalence(val instance: SymbolInstance) {
     }
 
     override fun hashCode(): Int {
-        var result = instance.hash.contentHashCode()
-        result = 31 * result + instance.address.hashCode()
-        result = 31 * result + instance.dependencies.hashCode()
+        var result = instance.address.hashCode()
+        //result = 31 * result + instance.hash.contentHashCode()
+        //result = 31 * result + instance.dependencies.hashCode()
         result = 31 * result + instance.library.hashCode()
         result = 31 * result + instance.size.hashCode()
         return result
