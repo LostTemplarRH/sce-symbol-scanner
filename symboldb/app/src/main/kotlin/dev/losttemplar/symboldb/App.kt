@@ -9,9 +9,6 @@ import com.github.ajalt.clikt.parameters.types.file
 import com.github.ajalt.clikt.parameters.types.path
 import net.fornwall.jelf.ElfFile
 import net.fornwall.jelf.ElfSectionHeader
-import java.nio.file.Path
-import java.nio.file.Paths
-import kotlin.io.path.div
 
 class Cli : CliktCommand() {
     override fun run() {}
