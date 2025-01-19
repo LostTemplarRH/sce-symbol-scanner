@@ -1,0 +1,7 @@
+.gradle/
+.idea/
+.kotlin/
+build/
+bin/
+dist/
+lib/*.jar
