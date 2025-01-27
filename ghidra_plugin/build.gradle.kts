@@ -42,8 +42,6 @@ plugins {
     id("buildlogic.kotlin-common-conventions")
 }
 
-//----------------------START "DO NOT MODIFY" SECTION------------------------------
-
 val ghidraInstallDir = if (System.getenv("GHIDRA_INSTALL_DIR") != null) {
     Path(System.getenv("GHIDRA_INSTALL_DIR")!!)
 } else if (project.hasProperty("GHIDRA_INSTALL_DIR")) {
@@ -54,7 +52,13 @@ val ghidraInstallDir = if (System.getenv("GHIDRA_INSTALL_DIR") != null) {
 
 apply(from = ghidraInstallDir / "support/buildExtension.gradle")
 
-//----------------------END "DO NOT MODIFY" SECTION-------------------------------
+val ghidraUserDir = if (System.getenv("GHIDRA_USER_DIR") != null) {
+    Path(System.getenv("GHIDRA_USER_DIR")!!)
+} else if (project.hasProperty("GHIDRA_USER_DIR")) {
+    Path(project.properties["GHIDRA_USER_DIR"]!! as String)
+} else {
+    throw GradleException("GHIDRA_USER_DIR is not defined!")
+}
 
 dependencies {
     implementation(fileTree(ghidraInstallDir / "Ghidra/Framework") { include("**/*.jar") })
@@ -68,12 +72,20 @@ repositories {
 }
 
 project.logger.info("Using Ghidra installed at {}", ghidraInstallDir)
+val ghidraExtensionsDir = ghidraUserDir / Path("Extensions/")
+project.logger.info("Installing to {}", ghidraExtensionsDir)
 
 tasks {
     register("unzip", Copy::class) {
         val buildExtension by named<Zip>("buildExtension")
         from(zipTree(buildExtension.archiveFile))
         into(Path("bin/"))
+    }
+
+    register("ghidraInstall", Copy::class) {
+        val buildExtension by named<Zip>("buildExtension")
+        from(zipTree(buildExtension.archiveFile))
+        into(ghidraExtensionsDir)
     }
 
     register("ghidra", JavaExec::class) {

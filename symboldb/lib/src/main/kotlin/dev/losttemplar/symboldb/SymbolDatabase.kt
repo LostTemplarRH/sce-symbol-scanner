@@ -264,13 +264,14 @@ fun makeMask(relocationType: RelocationType): UInt {
     }
 }
 
-class SymbolDatabase(private val database: Path) {
+class SymbolDatabase(symbolsJson: File, treeJson: File) {
     private val symbols: Map<String, Map<String, Map<String, Map<UInt, Symbol>>>>
     private val symbolsByName: Map<String, List<Symbol>>
     private val tree: SymbolTree
 
+    constructor(path: Path) : this((path / "symbols.json").toFile(), (path / "tree.json").toFile())
+
     init {
-        val symbolsJson = (database / "symbols.json").toFile()
         val jsonSymbols =
             Json.decodeFromStream<Map<String, Map<String, Map<String, Map<String, JsonSymbol>>>>>(symbolsJson.inputStream())
         val symbols = mutableMapOf<String, MutableMap<String, MutableMap<String, MutableMap<UInt, Symbol>>>>()
@@ -290,9 +291,7 @@ class SymbolDatabase(private val database: Path) {
         this.symbols = symbols
         this.symbolsByName = symbolsByName
 
-        val treeJson = (database / "tree.json").toFile()
         this.tree = SymbolTree.readDatabase(treeJson)
-        //this.tree.prettyPrint()
         annotatePrefixes()
     }
 
