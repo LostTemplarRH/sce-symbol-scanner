@@ -7,6 +7,8 @@ interface ProgramMemory {
     fun toOffset(address: UInt): UInt
     fun toAddress(offset: UInt): UInt
     fun isNotExecutable(address: UInt): Boolean
+    fun getStart(): UInt
+    fun getEnd(): UInt
 }
 
 fun ByteArray.getUIntAt(index: Int): UInt {

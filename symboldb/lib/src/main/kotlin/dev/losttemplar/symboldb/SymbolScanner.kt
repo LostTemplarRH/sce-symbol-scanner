@@ -20,8 +20,14 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
     private val equivalenceTracker = EquivalenceTracker()
     private val unknownVariants = mutableMapOf<UInt, UnknownSymbol>()
 
-
     fun scan(memory: ProgramMemory, libraryVersions: Map<String, Version>): ScanResult {
+        logger.info { "DEBUG: ${logger.isDebugEnabled()}, TRACE: ${logger.isTraceEnabled()}" }
+
+        logger.info {
+            "Start scanning addresses ${memory.getStart().toString(16)} - ${
+                memory.getEnd().toString(16)
+            } (${memory.size().toString(16)} bytes)"
+        }
         if (logger.isDebugEnabled()) {
             for ((library, version) in libraryVersions) {
                 logger.debug { "$library: $version" }
@@ -34,8 +40,7 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
             while (candidateTracker.hasResolveCandidates()) {
                 logger.debug {
                     "-- %d left --%s".format(
-                        candidateTracker.countResolveCandidates().toLong(),
-                        "-".repeat(50)
+                        candidateTracker.countResolveCandidates().toLong(), "-".repeat(50)
                     )
                 }
                 val candidate = candidateTracker.getNextResolveCandidate()
@@ -53,7 +58,53 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
             }
         }
 
-        return buildResult()
+        val result = buildResult()
+        logResults(result)
+        return result
+    }
+
+    private fun logResults(result: ScanResult) {
+        if (logger.isTraceEnabled()) {
+            val grouper = ScanResultGrouper()
+            val tree = grouper.group(result)
+            val lines = tree.toLines()
+            for (line in lines) {
+                val groupLine = when (line.groupPosition) {
+                    TreePosition.First -> "┌─"
+                    TreePosition.Last -> "└─"
+                    TreePosition.Middle -> "├─"
+                    TreePosition.Only -> "──"
+                }
+                val connector = if (line.groupPosition == TreePosition.Last) "  " else "│ "
+                val symbolLine = when (line.entryPosition) {
+                    TreePosition.First -> "$groupLine┬─"
+                    TreePosition.Last -> "$connector└─"
+                    TreePosition.Middle -> "$connector├─"
+                    TreePosition.Only -> "$groupLine──"
+                }
+
+                val start = line.address.toString(16).padStart(8, '0')
+                val end = (line.address + line.symbol.actualSize).toString(16).padStart(8, '0')
+                logger.trace { "$symbolLine $start-$end ${line.symbol.symbol.name} (${line.symbol.symbol.library})" }
+            }
+
+            /*
+            val resolved = result.resolved.flatMap { (key, values) -> values.map { value -> key to value } }
+            val sortedList = resolved.sortedBy { it.first }
+            for ((address, symbol) in sortedList) {
+                logger.trace {
+                    "%08X,%s,%d,%s,%s,%08x".format(
+                        address.toLong(),
+                        symbol.symbol.name,
+                        symbol.symbol.size.toLong(),
+                        symbol.symbol.library,
+                        symbol.symbol.hash.toHexString(),
+                        symbol.symbol.variantHash.toLong()
+                    )
+                }
+            }
+            */
+        }
     }
 
     private fun resolveCandidate(candidate: SymbolInstance) {
@@ -220,8 +271,7 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
         val resolved = resolvedInstances.groupBy { it.address }
             .mapValues { it.value.map { instance -> ResolvedSymbol(instance.symbol, instance.actualSize) } }.toMap()
 
-        val unresolved = candidateTracker.getByStatus(ResolutionStatus.UNRESOLVED)
-            .groupBy { it.address }
+        val unresolved = candidateTracker.getByStatus(ResolutionStatus.UNRESOLVED).groupBy { it.address }
             .mapValues { it.value.map { instance -> UnresolvedSymbol(instance.symbol, instance.actualSize) } }.toMap()
         return ScanResult(resolved, unresolved, unknownVariants)
     }
@@ -261,8 +311,7 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
         for ((address, symbols) in dependents) {
             logger.trace {
                 "      - checking %07X: %s".format(
-                    address.toLong(),
-                    symbols.joinToString(", ") { it.symbol.toString() })
+                    address.toLong(), symbols.joinToString(", ") { it.symbol.toString() })
             }
             val toRemove = candidateTracker.getCandidates(address).filter { !symbols.contains(it) }
             if (toRemove.isNotEmpty()) {
@@ -291,14 +340,14 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
         val allInstances = mutableSetOf<SymbolInstance>()
         for (offset in 0u..<memory.size() step 4) {
             val address = memory.toAddress(offset)
-            val symbols = symbolDB.scan(memory, offset).map { makeSymbolInstance(memory, address, it) }
-                .filter {
-                    val isViable = it.isViable(memory, libraryVersions)
-                    if (!isViable) {
-                        logger.trace { "Discarding $it; not viable" }
-                    }
-                    isViable
+            val symbols = symbolDB.scan(memory, offset).map { makeSymbolInstance(memory, address, it) }.filter {
+                val viability = it.isViable(memory, libraryVersions)
+                if (viability != SymbolViability.Viable) {
+                    logger.trace { "Discarding $it; not viable because $viability" }
+                    false
                 }
+                true
+            }
             // remove prefixes (variants of a function with the same where one is exactly the beginning of the other)
             // TODO: this information is actually also given by the scanning tree...
             //val prefixesRemoved =
@@ -373,7 +422,7 @@ class SymbolScanner(private val symbolDB: SymbolDatabase) {
         val startOffset = memory.toOffset(address)
         val dependencies = symbol.resolveDependencies(memory, startOffset)
         var offset = startOffset + symbol.size
-        while (memory.readWord(offset) == 0u) offset += 4u
+        while (offset < memory.size() && memory.readWord(offset) == 0u) offset += 4u
         return SymbolInstance(address, symbol, dependencies, offset - startOffset)
     }
 }

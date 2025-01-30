@@ -8,6 +8,7 @@ plugins {
 dependencies {
     implementation("net.fornwall:jelf:0.9.0")
     implementation("com.github.ajalt.clikt:clikt:4.4.0")
+    implementation(group="ch.qos.logback", name="logback-classic", version="1.4.14")
     implementation(project(":symboldb:lib"))
 }
 

@@ -65,6 +65,10 @@ dependencies {
     implementation(fileTree(ghidraInstallDir / "Ghidra/Features") { include("**/*.jar") })
     implementation("org.jetbrains:annotations:26.0.1")
     implementation(project(":symboldb:lib"))
+    runtimeOnly("org.apache.logging.log4j:log4j-slf4j18-impl:2.17.1") {
+        exclude("org.apache.logging.log4j", "log4j-api")
+        exclude("org.apache.logging.log4j", "log4j-core")
+    }
 }
 
 repositories {

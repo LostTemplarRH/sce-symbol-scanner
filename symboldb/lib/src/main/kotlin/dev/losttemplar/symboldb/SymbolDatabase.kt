@@ -235,6 +235,8 @@ class SymbolTree(private val root: MatchNode) {
         val symbols = mutableListOf<MatchSymbol>()
         while (stack.isNotEmpty()) {
             val node = stack.removeLast()
+            if (offset + node.offset >= memory.size()) continue
+
             val value = memory.readWord(offset + node.offset)
             val matches = node.getMatches(value)
             for (match in matches) {

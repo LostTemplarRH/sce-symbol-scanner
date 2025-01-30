@@ -48,6 +48,12 @@ data class SymbolInstanceEquivalence(val instance: SymbolInstance) {
     }
 }
 
+enum class SymbolViability {
+    Viable,
+    NotExecutable,
+    WrongLibraryVersion,
+}
+
 class SymbolInstance(
     val address: UInt,
     val symbol: Symbol,
@@ -66,20 +72,23 @@ class SymbolInstance(
     val isResolved: Boolean get() = status.status == ResolutionStatus.RESOLVED
     val isNotDiscarded: Boolean get() = status.status != ResolutionStatus.DISCARDED
 
-
     fun equivalence(): SymbolInstanceEquivalence = SymbolInstanceEquivalence(this)
     fun shouldBeUnique(): Boolean {
         return symbol.scope == SymbolScope.GLOBAL && !isRepresentative
     }
 
-    fun isViable(memory: ProgramMemory, libraryVersions: Map<String, Version>): Boolean {
+    fun isViable(memory: ProgramMemory, libraryVersions: Map<String, Version>): SymbolViability {
         for ((_, dependency) in dependencies) {
             if (memory.isNotExecutable(dependency.address)) {
-                return false
+                return SymbolViability.NotExecutable
             }
         }
-        val libraryVersion = libraryVersions[symbol.library] ?: return true
-        return symbol.libraryVersions.any { libraryVersion.matchesUpToMinor(it) }
+        val libraryVersion = libraryVersions[symbol.library] ?: return SymbolViability.Viable
+        return if (symbol.libraryVersions.any { libraryVersion.matchesUpToMinor(it) }) {
+            SymbolViability.Viable
+        } else {
+            SymbolViability.WrongLibraryVersion
+        }
     }
 
     override fun toString(): String =

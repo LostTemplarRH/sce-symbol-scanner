@@ -23,7 +23,8 @@ import org.apache.logging.log4j.Logger
 class GhidraProgramMemory(val memory: Memory, val start: Address, val size: UInt) : ProgramMemory {
 
     init {
-        if (!memory.contains(start) || !memory.contains(start.add(size.toLong()))) {
+        val end = start.add(size.toLong() - 1)
+        if (!memory.contains(start, end)) {
             throw IllegalArgumentException("address range not part of memory")
         }
     }
@@ -41,15 +42,22 @@ class GhidraProgramMemory(val memory: Memory, val start: Address, val size: UInt
         return bytes
     }
 
-    override fun size(): UInt = memory.size.toUInt()
+    override fun size(): UInt = size
 
     override fun toOffset(address: UInt): UInt =
         memory.minAddress.addressSpace.getAddress(address.toLong()).subtract(start).toUInt()
 
     override fun toAddress(offset: UInt): UInt = start.add(offset.toLong()).offset.toUInt()
 
-    override fun isNotExecutable(address: UInt): Boolean =
-        (memory.getBlock(convert(address)).flags and MemoryBlock.EXECUTE) == 0
+    override fun isNotExecutable(address: UInt): Boolean {
+        val block = memory.getBlock(convert(toAddress(address))) ?: return true
+        return (block.flags and MemoryBlock.EXECUTE) == 0
+    }
+
+    override fun getStart(): UInt = start.offset.toUInt()
+
+    override fun getEnd(): UInt = start.add(size.toLong()).offset.toUInt()
+
 }
 
 class SdkFunctionIdentificationAnalyzer : AbstractAnalyzer(
@@ -72,8 +80,9 @@ class SdkFunctionIdentificationAnalyzer : AbstractAnalyzer(
     override fun added(program: Program?, set: AddressSetView?, monitor: TaskMonitor?, log: MessageLog?): Boolean {
         monitor!!.isIndeterminate = true
 
-        val symbolsJson = Application.getModuleDataFile("scesdk_analyzer", "symboldb/symbols.json").getFile(true)
-        val treeJson = Application.getModuleDataFile("scesdk_analyzer", "symboldb/tree.json").getFile(true)
+        val symbolsJson =
+            Application.getModuleDataFile("ghidra-scesdk-detection", "symboldb/symbols.json").getFile(true)
+        val treeJson = Application.getModuleDataFile("ghidra-scesdk-detection", "symboldb/tree.json").getFile(true)
 
         val symbolDB = SymbolDatabase(symbolsJson, treeJson)
         val scanner = SymbolScanner(symbolDB)
@@ -86,7 +95,8 @@ class SdkFunctionIdentificationAnalyzer : AbstractAnalyzer(
                 "Memory block '{}': {} - {} ({})", block.name, block.start, block.end, if (executable) "E" else "-"
             )
             if (executable) {
-                val programMemory = GhidraProgramMemory(memory, block.start, block.end.subtract(block.start).toUInt())
+                val programMemory =
+                    GhidraProgramMemory(memory, block.start, block.end.subtract(block.start).toUInt() + 1u)
                 val data = ByteArray(block.size.toInt())
                 block.getBytes(block.start, data)
                 val libraryVersions = LibraryVersionScanner().scan(data)
