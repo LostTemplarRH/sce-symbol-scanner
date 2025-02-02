@@ -60,6 +60,8 @@ val ghidraUserDir = if (System.getenv("GHIDRA_USER_DIR") != null) {
     throw GradleException("GHIDRA_USER_DIR is not defined!")
 }
 
+val typesJson = Path(rootProject.projectDir.path) / "scesdk/ps2/types.json"
+
 dependencies {
     implementation(fileTree(ghidraInstallDir / "Ghidra/Framework") { include("**/*.jar") })
     implementation(fileTree(ghidraInstallDir / "Ghidra/Features") { include("**/*.jar") })
@@ -80,18 +82,32 @@ val ghidraExtensionsDir = ghidraUserDir / Path("Extensions/")
 project.logger.info("Installing to {}", ghidraExtensionsDir)
 
 tasks {
-    register("unzip", Copy::class) {
+    register<Copy>("unzip") {
         val buildExtension by named<Zip>("buildExtension")
         from(zipTree(buildExtension.archiveFile))
         into(Path("bin/"))
     }
 
-    register("ghidraInstall", Copy::class) {
+    register<Copy>("ghidraInstall") {
         val buildExtension by named<Zip>("buildExtension")
         from(zipTree(buildExtension.archiveFile))
         into(ghidraExtensionsDir)
     }
 
+    register<JavaExec>("makeGdts") {
+        group = "data"
+        description = "Generate a Ghidra GDT type database file for the PS2 SDK"
+        dependsOn(":gdtbuilder:app:jar")
+        val run = project(":gdtbuilder:app").tasks.named<JavaExec>("run").get()
+        classpath = run.classpath
+        mainClass = run.mainClass
+        inputs.files(typesJson)
+        val destination = Path(project.projectDir.path) / "data/ps2sdk.gdt"
+        outputs.files(destination)
+        args = listOf("import", "--output", destination.toString(), typesJson.toString())
+    }
+
+    /*
     register("ghidra", JavaExec::class) {
         classpath(files("bin/ghidra_plugin/lib", ghidraInstallDir / "Ghidra/Framework/Utility/lib/Utility.jar"))
         val lsArgs =
@@ -110,6 +126,7 @@ tasks {
         args("ghidra.GhidraRun")
         dependsOn("unzip")
     }
+    */
 
     named<Zip>("buildExtension") {
         exclude(".idea/**")

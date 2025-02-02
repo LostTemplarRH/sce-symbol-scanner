@@ -36,6 +36,35 @@ application {
     mainClass = "dev.losttemplar.gdtbuilder.AppKt"
 }
 
+tasks.jar {
+    manifest.attributes["Main-Class"] = "dev.losttemplar.gdtbuilder.AppKt"
+}
+
 tasks.named<JavaExec>("run") {
     classpath = sourceSets.main.get().runtimeClasspath + ghidraFramework
 }
+
+
+/*class FooTask extends DefaultTask {
+    @InputFiles
+    FileCollection classpath
+
+            @TaskAction
+            void doAction() {
+        def cp = classpath
+                project.javaexec {
+                    classpath = cp
+                    main = 'fooMain'
+                }
+    }
+}
+/*
+configurations.create("taskElements") {
+    isCanBeResolved = false
+    isCanBeConsumed = true
+    attributes {
+        attribute(Usage.USAGE_ATTRIBUTE, project.objects.named(Usage::class, "taskB-variant"))
+    }
+    outgoing.artifact(makeGdt.get().outputs)
+}
+*/

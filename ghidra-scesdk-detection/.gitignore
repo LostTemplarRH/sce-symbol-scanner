@@ -6,3 +6,4 @@ bin/
 dist/
 lib/*.jar
 data/symboldb
+data/ps2sdk.gdt
