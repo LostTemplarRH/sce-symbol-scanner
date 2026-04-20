@@ -8,61 +8,21 @@ import ghidra.app.services.AnalysisPriority
 import ghidra.app.services.AnalyzerType
 import ghidra.app.util.importer.MessageLog
 import ghidra.framework.Application
+import ghidra.program.disassemble.Disassembler
+import ghidra.program.disassemble.DisassemblerMessageListener
 import ghidra.program.model.address.Address
 import ghidra.program.model.address.AddressSet
 import ghidra.program.model.address.AddressSetView
 import ghidra.program.model.data.CategoryPath
 import ghidra.program.model.data.DataTypeManager
-import ghidra.program.model.data.FileDataTypeManager
 import ghidra.program.model.data.FunctionDefinition
-import ghidra.program.model.data.FunctionDefinitionDataType
+import ghidra.program.model.listing.Listing
 import ghidra.program.model.listing.Program
-import ghidra.program.model.mem.Memory
 import ghidra.program.model.mem.MemoryBlock
 import ghidra.program.model.symbol.SourceType
 import ghidra.util.task.TaskMonitor
 import org.apache.logging.log4j.LogManager
 import org.apache.logging.log4j.Logger
-
-
-class GhidraProgramMemory(val memory: Memory, val start: Address, val size: UInt) : ProgramMemory {
-    init {
-        val end = start.add(size.toLong() - 1)
-        if (!memory.contains(start, end)) {
-            throw IllegalArgumentException("address range not part of memory")
-        }
-    }
-
-    private fun convert(address: Address): UInt = address.offset.toUInt()
-    private fun convert(offset: UInt): Address = start.add(offset.toLong())
-
-    override fun readWord(offset: UInt): UInt {
-        return memory.getInt(convert(offset)).toUInt()
-    }
-
-    override fun extract(offset: UInt, size: UInt): ByteArray {
-        val bytes = ByteArray(size.toInt())
-        memory.getBytes(convert(offset), bytes)
-        return bytes
-    }
-
-    override fun size(): UInt = size
-
-    override fun toOffset(address: UInt): UInt =
-        memory.minAddress.addressSpace.getAddress(address.toLong()).subtract(start).toUInt()
-
-    override fun toAddress(offset: UInt): UInt = start.add(offset.toLong()).offset.toUInt()
-
-    override fun isNotExecutable(address: UInt): Boolean {
-        val block = memory.getBlock(convert(toAddress(address))) ?: return true
-        return (block.flags and MemoryBlock.EXECUTE) == 0
-    }
-
-    override fun getStart(): UInt = start.offset.toUInt()
-
-    override fun getEnd(): UInt = start.add(size.toLong()).offset.toUInt()
-
-}
 
 class SdkFunctionIdentificationAnalyzer : AbstractAnalyzer(
     "Sony PS2 SDK Analyzer", "Identifies and annotates functions from the Sony PS2 SDK", AnalyzerType.BYTE_ANALYZER
@@ -94,7 +54,7 @@ class SdkFunctionIdentificationAnalyzer : AbstractAnalyzer(
             Application.getModuleDataFile("ghidra-scesdk-detection", "symboldb/symbols.json").getFile(true)
         val treeJson = Application.getModuleDataFile("ghidra-scesdk-detection", "symboldb/tree.json").getFile(true)
 
-        val symbolDB = SymbolDatabase(symbolsJson, treeJson)
+        val symbolDB = SymbolDatabase(symbolsJson.inputStream(), treeJson.inputStream())
         val scanner = SymbolScanner(symbolDB)
         val memory = program.memory
         val blocks = memory.blocks
@@ -147,51 +107,111 @@ class SdkFunctionIdentificationAnalyzer : AbstractAnalyzer(
         logger.info("Not creating function at {} because of ambiguity", address)
     }
 
-    private fun resolveUnambiguous(program: Program, address: Address, symbol: ResolvedSymbol, monitor: TaskMonitor) {
+    private enum class Classification {
+        Unobstructed, InstructionsWithoutFunction, MatchingFunction, MatchingFunctionWithHoles, NonFunctionData, NonMatchingFunction,
+    }
+
+    private fun isOnlyCode(listing: Listing, start: Address, end: Address): Boolean {
+        var address = start
+        while (address <= end) {
+            val isUndefined = listing.isUndefined(address, address.add(3))
+            val isCode = listing.getCodeUnitAt(address) != null
+            if (!isUndefined && !isCode) return false
+            address = address.add(4)
+        }
+        return true
+    }
+
+    private fun classifyAddressRange(program: Program, address: Address, symbol: ResolvedSymbol): Classification {
         val listing = program.listing
         val end = address.add(symbol.actualSize.toLong() - 1)
         if (listing.isUndefined(address, end)) {
-            logger.debug("Creating new function at {}", address)
-            val body = AddressSet(address, address.add(symbol.actualSize.toLong() - 1))
-            listing.createFunction(symbol.symbol.name, address, body, SourceType.ANALYSIS)
-            applySignature(program, address, symbol.symbol, monitor)
-        } else {
-            val function = listing.getFunctionAt(address)
-            if (function != null && function.body.numAddressRanges == 1) {
-                val size = function.body.maxAddress.subtract(function.body.minAddress).toUInt() + 1u
-                if (size == symbol.actualSize || size == symbol.symbol.size) {
-                    logger.debug("Renaming and retyping existing function {} at {}", function.name, address)
-                    function.setName(symbol.symbol.name, SourceType.ANALYSIS)
-                    applySignature(program, address, symbol.symbol, monitor)
-                } else {
-                    logger.info(
-                        "Existing function at {} with size {} does not match size expected size {} or {}",
-                        address,
-                        size,
-                        symbol.actualSize,
-                        symbol.symbol.size
-                    )
-                }
+            return Classification.Unobstructed
+        }
+
+        val function = listing.getFunctionAt(address)
+        if (function == null) {
+            if (listing.getFunctionContaining(address) != null) {
+                return Classification.NonMatchingFunction
+            }
+            val isCode = isOnlyCode(listing, address, end)
+            return if (isCode) {
+                Classification.InstructionsWithoutFunction
             } else {
-                // not a function or not a single address range
-                if (function == null) {
-                    logger.info(
-                        "Cannot create function {} at {} because of non-function data",
-                        symbol.symbol.name,
-                        address
-                    )
-                } else {
-                    logger.info("Function at {} has {} address ranges", address, function.body.numAddressRanges)
-                }
+                Classification.NonFunctionData
             }
         }
+
+        val functionSize = function.body.maxAddress.subtract(function.body.minAddress).toUInt() + 1u
+        if (functionSize == symbol.actualSize || functionSize == symbol.symbol.size) {
+            return if (function.body.numAddressRanges == 1) {
+                Classification.MatchingFunction
+            } else {
+                Classification.MatchingFunctionWithHoles
+            }
+        } else if (functionSize < symbol.actualSize) {
+            val remainingSize = symbol.actualSize - functionSize
+            val start = function.body.maxAddress.add(1)
+            val end = start.add(remainingSize.toLong() - 1)
+            if (listing.isUndefined(start, end)) {
+                return Classification.MatchingFunctionWithHoles
+            }
+        }
+
+        return Classification.NonMatchingFunction
+    }
+
+    private fun disassembleAddressRange(program: Program, address: Address, body: AddressSet, monitor: TaskMonitor) {
+        val disassembler: Disassembler = Disassembler.getDisassembler(
+            program, monitor, DisassemblerMessageListener.IGNORE
+        )
+        disassembler.disassemble(address, body, true)
+    }
+
+    private fun resolveUnambiguous(program: Program, address: Address, symbol: ResolvedSymbol, monitor: TaskMonitor) {
+        val listing = program.listing
+
+        val classification = classifyAddressRange(program, address, symbol)
+        when (classification) {
+            Classification.Unobstructed, Classification.InstructionsWithoutFunction -> {
+                logger.debug("Creating function {} at {}", symbol.symbol.name, address)
+                val body = AddressSet(address, address.add(symbol.actualSize.toLong() - 1))
+                disassembleAddressRange(program, address, body, monitor)
+                listing.createFunction(symbol.symbol.name, address, body, SourceType.ANALYSIS)
+            }
+
+            Classification.MatchingFunction -> {
+                logger.debug("Renaming and retyping function {} at {}", symbol.symbol.name, address)
+                val function = listing.getFunctionAt(address)
+                function.setName(symbol.symbol.name, SourceType.ANALYSIS)
+            }
+
+            Classification.MatchingFunctionWithHoles -> {
+                logger.debug("Recreating function {} at {}", symbol.symbol.name, address)
+                listing.removeFunction(address)
+                val body = AddressSet(address, address.add(symbol.actualSize.toLong() - 1))
+                disassembleAddressRange(program, address, body, monitor)
+                listing.createFunction(symbol.symbol.name, address, body, SourceType.ANALYSIS)
+            }
+
+            else -> {
+                logger.debug(
+                    "Could not create function {}.{} at {} because of {}",
+                    symbol.symbol.library,
+                    symbol.symbol.name,
+                    address,
+                    classification
+                )
+                return
+            }
+        }
+
+
+        applySignature(program, address, symbol.symbol, monitor)
     }
 
     private fun applySignature(
-        program: Program,
-        address: Address,
-        symbol: Symbol,
-        monitor: TaskMonitor
+        program: Program, address: Address, symbol: Symbol, monitor: TaskMonitor
     ) {
         val category = CategoryPath("/sdk/${symbol.library}/functions")
         val definition = sdkDataTypeManager!!.getDataType(category, symbol.name)

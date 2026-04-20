@@ -17,6 +17,7 @@ import dev.losttemplar.symboldb.SymbolDatabase
 import dev.losttemplar.symboldb.SymbolScanner
 import dev.losttemplar.symboldb.ScanResult
 import dev.losttemplar.symboldb.LibraryVersionScanner
+import java.io.Writer
 
 class Cli : CliktCommand() {
     override fun run() {}
@@ -38,6 +39,8 @@ class BytesMemory(private val bytes: ByteArray, val startOffset: UInt) : Program
     override fun toOffset(address: UInt): UInt = address - startOffset
     override fun toAddress(offset: UInt): UInt = offset + startOffset
     override fun isNotExecutable(address: UInt): Boolean = address < startOffset || address >= address + size()
+    override fun getStart(): UInt = 0u
+    override fun getEnd(): UInt = size()
 }
 
 data class SymbolInfo(
@@ -113,20 +116,21 @@ fun dumpByLibrary(result: ScanResult) {
 */
 
 class Scan : CliktCommand() {
-    private val database by option("-d", "--database").path(mustExist = true, canBeFile = false).required()
-    private val output by option("-o", "--output").path(canBeDir = false).required()
+    private val database by option("-d", "--database").path(mustExist = true, canBeFile = false)
+    private val output by option("-o", "--output").path(canBeDir = false)
     private val logFile by option("-l", "--log-file").path(canBeDir = false)
     private val input by argument().file(mustExist = true)
 
     override fun run() {
-        val symbolDB = SymbolDatabase(database)
+        val symbolDB =
+            database?.let { SymbolDatabase(database!!) } ?: SymbolDatabase.fromResource(Scan::class.java, "");
         val scanner = SymbolScanner(symbolDB)
         val elf = ElfFile.from(input)
         var scanResult: ScanResult? = null
         for (i in 0..<elf.e_shnum) {
             val section = elf.getSection(i)
             if (section.header.sh_type == ElfSectionHeader.SHT_PROGBITS && section.header.sh_size > 0) {
-                println("Scanning section main with size %d...".format(section.header.sh_size))
+                //println("Scanning section main with size %d...".format(section.header.sh_size))
                 val memory = BytesMemory(section.data, section.header.sh_addr.toUInt())
                 val libraryVersions = LibraryVersionScanner().scan(section.data)
                 scanResult = scanner.scan(memory, libraryVersions)
@@ -135,14 +139,16 @@ class Scan : CliktCommand() {
         }
 
         //dumpByLibrary(scanResult!!)
-
-        println("Writing to $output")
-        val file = output.toFile()
-        // Ensure the file exists
-        if (!file.exists()) {
-            file.createNewFile()
+        var out: Writer = System.out.writer();
+        if (output != null) {
+            println("Writing to $output")
+            val file = output!!.toFile()
+            // Ensure the file exists
+            if (!file.exists()) {
+                file.createNewFile()
+            }
+            out = file.bufferedWriter()
         }
-        val out = file.bufferedWriter()
         val resolved = scanResult!!.resolved.flatMap { (key, values) -> values.map { value -> key to value } }
         //scanResult.weaklyResolved.forEach { resolved.addAll(it.value.map { v -> Pair(it.key, v) }) }
         val sortedList = resolved.sortedBy { it.first }
@@ -157,7 +163,7 @@ class Scan : CliktCommand() {
                     symbol.symbol.variantHash.toLong()
                 )
             )
-            out.newLine()
+            out.write(System.lineSeparator())
         }
         out.close()
     }

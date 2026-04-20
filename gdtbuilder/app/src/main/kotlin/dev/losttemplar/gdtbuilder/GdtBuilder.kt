@@ -132,7 +132,8 @@ private class GdtBuilderConsumer(val dtm: DataTypeManager, val pointerSize: UInt
             val functionDefinition =
                 FunctionDefinitionDataType(signaturesCategory.categoryPath, declaration.name)
             functionDefinition.returnType = makeDataType(function.returnType, category)
-            functionDefinition.arguments = makeFunctionParameters(function, signaturesCategory)
+            functionDefinition.setArguments(*makeFunctionParameters(function, signaturesCategory))
+            //functionDefinition.arguments = makeFunctionParameters(function, signaturesCategory)
             TypedefDataType(declaration.name, PointerDataType(functionDefinition))
 
         } else {
@@ -156,7 +157,7 @@ private class GdtBuilderConsumer(val dtm: DataTypeManager, val pointerSize: UInt
         val function = declaration.type as FunctionType
         val functionDefinition = FunctionDefinitionDataType(category.categoryPath, declaration.name)
         functionDefinition.returnType = makeDataType(function.returnType, category)
-        functionDefinition.arguments = makeFunctionParameters(function, category)
+        functionDefinition.setArguments(*makeFunctionParameters(function, category))
         types[declaration.name] = category.addDataType(functionDefinition, DataTypeConflictHandler.REPLACE_HANDLER)
     }
 

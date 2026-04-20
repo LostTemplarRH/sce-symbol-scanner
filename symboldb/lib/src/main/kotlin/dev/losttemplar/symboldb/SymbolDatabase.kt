@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNames
 import kotlinx.serialization.json.decodeFromStream
 import java.io.File
+import java.io.InputStream
 import java.nio.file.Path
 import kotlin.io.path.div
 
@@ -181,8 +182,8 @@ class SymbolTree(private val root: MatchNode) {
     companion object {
         internal data class TraversalNode(val node: JsonNode, val visited: Boolean, val depth: Int)
 
-        fun readDatabase(database: File): SymbolTree {
-            val root = Json.decodeFromStream<JsonNode>(database.inputStream())
+        fun readDatabase(database: InputStream): SymbolTree {
+            val root = Json.decodeFromStream<JsonNode>(database)
             val stack = ArrayDeque<TraversalNode>(listOf(TraversalNode(root, false, 0)))
             val postStack = ArrayDeque<MatchNode>()
 
@@ -266,16 +267,29 @@ fun makeMask(relocationType: RelocationType): UInt {
     }
 }
 
-class SymbolDatabase(symbolsJson: File, treeJson: File) {
+class SymbolDatabase(symbolsJson: InputStream, treeJson: InputStream) {
     private val symbols: Map<String, Map<String, Map<String, Map<UInt, Symbol>>>>
     private val symbolsByName: Map<String, List<Symbol>>
     private val tree: SymbolTree
 
-    constructor(path: Path) : this((path / "symbols.json").toFile(), (path / "tree.json").toFile())
+    constructor(path: Path) : this(
+        (path / "symbols.json").toFile().inputStream(),
+        (path / "tree.json").toFile().inputStream()
+    )
+
+    companion object {
+        fun fromResource(clazz: Class<*>, path: String): SymbolDatabase {
+            val symbolsJson = clazz.getResourceAsStream(path + "/symbols.json")
+                ?: error("Resource not found: $path")
+            val treeJson = clazz.getResourceAsStream(path + "/tree.json")
+                ?: error("Resource not found: $path")
+            return SymbolDatabase(symbolsJson, treeJson)
+        }
+    }
 
     init {
         val jsonSymbols =
-            Json.decodeFromStream<Map<String, Map<String, Map<String, Map<String, JsonSymbol>>>>>(symbolsJson.inputStream())
+            Json.decodeFromStream<Map<String, Map<String, Map<String, Map<String, JsonSymbol>>>>>(symbolsJson)
         val symbols = mutableMapOf<String, MutableMap<String, MutableMap<String, MutableMap<UInt, Symbol>>>>()
         val symbolsByName = mutableMapOf<String, MutableList<Symbol>>()
         for ((library, names) in jsonSymbols) {

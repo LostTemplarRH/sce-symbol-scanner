@@ -2,6 +2,7 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
 
 plugins {
     id("buildlogic.kotlin-application-conventions")
+    id("com.github.johnrengelman.shadow") version "8.1.1"
     kotlin("plugin.serialization") version "2.0.0"
 }
 
@@ -16,6 +17,13 @@ application {
     mainClass = "dev.losttemplar.symboldb.cli.AppKt"
 }
 
+tasks.jar {
+    manifest {
+        attributes(
+            "Main-Class" to "dev.losttemplar.symboldb.cli.AppKt"
+        )
+    }
+}
 tasks.named<KotlinCompilationTask<*>>("compileKotlin").configure {
     compilerOptions.freeCompilerArgs.add("-opt-in=kotlinx.serialization.ExperimentalSerializationApi")
     compilerOptions.freeCompilerArgs.add("-opt-in=kotlin.ExperimentalStdlibApi")
@@ -26,5 +34,16 @@ tasks.named<JavaExec>("run") {
         println("ABC")
         val cwd = project.properties["cwd"]!!
         workingDir(file(cwd))
+    }
+}
+
+tasks.shadowJar {
+    archiveBaseName.set("symboldb")
+    archiveClassifier.set("") // removes "-all" suffix if you want clean name
+
+    manifest {
+        attributes(
+            "Main-Class" to "dev.losttemplar.symboldb.cli.AppKt"
+        )
     }
 }
